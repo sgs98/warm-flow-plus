@@ -22,6 +22,19 @@ const runtimeAuth = {
   headers: {}
 }
 
+const authListeners = new Set()
+
+/**
+ * 订阅父页面下发的新凭证（用于 401 后自动重试初始化等恢复动作）。
+ * @param {() => void} listener
+ * @returns {() => void} 取消订阅
+ */
+export function onRuntimeAuthChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  authListeners.add(listener)
+  return () => authListeners.delete(listener)
+}
+
 /**
  * 处理父页面发来的凭证消息。
  */
@@ -40,6 +53,15 @@ export function setRuntimeAuth(headers) {
   runtimeAuth.headers = (headers && typeof headers === 'object')
     ? Object.fromEntries(Object.entries(headers).filter(([k, v]) => k && typeof v === 'string'))
     : {}
+  if (Object.keys(runtimeAuth.headers).length > 0) {
+    authListeners.forEach(listener => {
+      try {
+        listener()
+      } catch (error) {
+        console.error('[runtimeAuth] listener failed:', error)
+      }
+    })
+  }
 }
 
 /**

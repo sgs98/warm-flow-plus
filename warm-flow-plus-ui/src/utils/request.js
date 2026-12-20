@@ -82,15 +82,22 @@ service.interceptors.response.use(res => {
     }
   },
   error => {
-    let { message } = error;
-    if (message == "Network Error") {
-      message = "后端接口连接异常";
-    } else if (message.includes("timeout")) {
-      message = "系统接口请求超时";
-    } else if (message.includes("Request failed with status code")) {
-      message = "系统接口" + message.substr(message.length - 3) + "异常";
+    const backendMessage = error.response?.data?.msg || error.response?.data?.message;
+    let message = backendMessage || error.message;
+    if (!backendMessage) {
+      if (message == "Network Error") {
+        message = "后端接口连接异常";
+      } else if (message.includes("timeout")) {
+        message = "系统接口请求超时";
+      } else if (message.includes("Request failed with status code")) {
+        message = "系统接口" + message.substr(message.length - 3) + "异常";
+      }
     }
-    ElMessage({ message: message, type: 'error', duration: 5 * 1000 })
+    error.message = message;
+    // 401 鉴权恢复等后台重试可显式静默，避免重复弹错；首次失败仍按原行为提示
+    if (!error.config?.suppressErrorMessage) {
+      ElMessage({ message: message, type: 'error', duration: 5 * 1000 })
+    }
     return Promise.reject(error)
   }
 )

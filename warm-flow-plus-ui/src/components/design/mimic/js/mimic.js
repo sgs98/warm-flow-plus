@@ -175,6 +175,12 @@ function LevelNotMoveNode(targetEdges, nodes, edges, lf, visitedIds, type = true
 
 
 // 更新边（按当前节点坐标重建全部连线的折点，供模式转换等场景复用）
+function isBoundaryEventNode(node) {
+  const eventType = node?.properties?.eventType
+  return typeof eventType === 'string'
+    && ['TIMER_BOUNDARY', 'MESSAGE_BOUNDARY', 'ERROR_BOUNDARY'].includes(eventType)
+}
+
 export function updateEdges(lf) {
   const nodes = lf.getGraphData().nodes;
   const startNode = nodes.find(node => node.type === "start")
@@ -184,8 +190,57 @@ export function updateEdges(lf) {
   }
 
   const edges = lf.getGraphData().edges;
+  const isRejectEdge = edge => edge.properties?.skipType === 'REJECT' || edge.skipType === 'REJECT';
+  const forwardEdges = edges.filter(edge => !isRejectEdge(edge));
+  const rejectEdges = edges.filter(isRejectEdge);
+  const nodeMap = new Map(nodes.map(node => [node.id, node]));
+  const visitedNodes = new Set();
+  const edgeMap = new Map();
   // 获取源节点的后置节点
-  deleteAndAddEdge(startNode, nodes, edges, lf);
+  deleteAndAddEdge(startNode, nodes, forwardEdges, lf, edgeMap, visitedNodes, nodeMap);
+  // 边界事件通过 attachedToNodeCode 附着在任务上，不在 start 的前向边链里；
+  // 需要从每个边界事件单独重建其处理分支的连线，否则会保留默认直线路径。
+  const boundaryRoots = nodes.filter(node => isBoundaryEventNode(node)
+    && node.properties?.attachedToNodeCode && nodeMap.has(node.properties.attachedToNodeCode));
+  boundaryRoots.forEach(root => {
+    deleteAndAddEdge(root, nodes, forwardEdges, lf, edgeMap, visitedNodes, nodeMap);
+  });
+  // 回退线不参与主流程拓扑路由，改走画布外侧通道，避免竖线穿过节点与前进连线
+  routeRejectEdges(lf, nodes, rejectEdges);
+}
+
+function routeRejectEdges(lf, nodes, rejectEdges) {
+  if (!rejectEdges.length) {
+    return;
+  }
+  const nodeMap = new Map(nodes.map(node => [node.id, node]));
+  const widthOf = node => Number(node?.properties?.width) || Number(node?.width) || 260;
+  const heightOf = node => Number(node?.properties?.height) || Number(node?.height) || 76;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  nodes.forEach(node => {
+    minX = Math.min(minX, node.x - widthOf(node) / 2);
+    maxX = Math.max(maxX, node.x + widthOf(node) / 2);
+  });
+  const midX = (minX + maxX) / 2;
+  rejectEdges.forEach((edge, index) => {
+    lf.deleteEdge(edge.id);
+    const source = nodeMap.get(edge.sourceNodeId);
+    const target = nodeMap.get(edge.targetNodeId);
+    if (!source || !target) {
+      return;
+    }
+    const useLeft = target.x <= midX;
+    const channelX = useLeft ? minX - 44 - index * 24 : maxX + 44 + index * 24;
+    const sourceX = useLeft ? source.x - widthOf(source) / 2 : source.x + widthOf(source) / 2;
+    const targetX = useLeft ? target.x - widthOf(target) / 2 : target.x + widthOf(target) / 2;
+    addEdgeAll(lf, "skip", source.id, target.id, edge.properties, edge.text, [
+      { x: sourceX, y: source.y },
+      { x: channelX, y: source.y },
+      { x: channelX, y: target.y },
+      { x: targetX, y: target.y },
+    ]);
+  });
 }
 
 export const addBetweenNode = (lf, edge) => {

@@ -49,7 +49,7 @@ class DemoEventDefinitionTest {
 
     @Test
     void importAndPublishAllDemoEventDefinitions() throws Exception {
-        Path dir = Paths.get("..", "warm-flow-demo", "warm-flow-demo", "src", "main", "resources", "json");
+        Path dir = Paths.get("..", "warm-flow-plus-demo", "warm-flow-plus-demo", "src", "main", "resources", "json");
         try (Stream<Path> files = Files.list(dir)) {
             for (Path file : files.filter(p -> p.getFileName().toString().startsWith("demo_event_"))
                 .sorted().toList()) {

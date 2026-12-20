@@ -80,7 +80,7 @@ mysql -uroot -p warm-flow < sql/mysql/warm-flow-all.sql
 mysql -uroot -p warm-flow < warm-flow-plus-demo/warm-flow-plus-demo/src/main/resources/sql/schema.sql
 mysql -uroot -p warm-flow < warm-flow-plus-demo/warm-flow-plus-demo/src/main/resources/sql/data.sql
 
-# 2) 启动后端（默认 http://localhost:8080）
+# 2) 启动后端（默认 http://localhost:18080）
 cd warm-flow-plus-demo/warm-flow-plus-demo && mvn spring-boot:run
 
 # 3) 启动前端（默认 http://localhost:5173）

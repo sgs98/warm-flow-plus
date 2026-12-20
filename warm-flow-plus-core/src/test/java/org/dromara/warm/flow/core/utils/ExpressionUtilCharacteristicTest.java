@@ -48,6 +48,22 @@ class ExpressionUtilCharacteristicTest {
     }
 
     @Test
+    void amountThresholdBoundary_le5000AndGt5000() {
+        Map<String, Object> amount = new HashMap<>();
+        amount.put("amount", 4999);
+        assertTrue(ExpressionUtil.evalCondition("le@@amount|5000", amount));
+        assertFalse(ExpressionUtil.evalCondition("gt@@amount|5000", amount));
+
+        amount.put("amount", 5000);
+        assertTrue(ExpressionUtil.evalCondition("le@@amount|5000", amount));
+        assertFalse(ExpressionUtil.evalCondition("gt@@amount|5000", amount));
+
+        amount.put("amount", 5001);
+        assertFalse(ExpressionUtil.evalCondition("le@@amount|5000", amount));
+        assertTrue(ExpressionUtil.evalCondition("gt@@amount|5000", amount));
+    }
+
+    @Test
     void ne_like_notLike() {
         assertTrue(ExpressionUtil.evalCondition("ne@@user|lisi", vars()));
         assertFalse(ExpressionUtil.evalCondition("ne@@user|zhangsan", vars()));

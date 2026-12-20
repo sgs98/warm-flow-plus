@@ -117,6 +117,12 @@ class SkipView extends CurvedEdge {
       }
     }
 
+    if (model.properties.skipType === 'REJECT' && points.length >= 4 && model.text?.value?.trim()) {
+      const p1 = points[1];
+      const p2 = points[2];
+      plusElements = this.getRejectLabel([(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2], model.text.value);
+    }
+
     // 绘制主路径
     let mainPathElement: h.JSX.Element[] = [];
     mainPathElement.push(h('path', {
@@ -129,6 +135,36 @@ class SkipView extends CurvedEdge {
 
     // 返回所有路径元素
     return h('g', {}, [...mainPathElement, ...plusElements]);
+  }
+
+  private getRejectLabel(midPoint: number[], text: string): h.JSX.Element[] {
+    const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+    const label = `${text}`.trim();
+    const textWidth = Math.max(48, label.length * 8 + 18);
+    return [
+      h('rect', {
+        x: midPoint[0] - textWidth / 2,
+        y: midPoint[1] - 10,
+        width: textWidth,
+        height: 20,
+        rx: 10,
+        ry: 10,
+        fill: isDark ? '#1d1e1f' : '#ffffff',
+        stroke: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(64, 158, 255, 0.35)',
+        'stroke-width': 1,
+      }),
+      h('text', {
+        x: midPoint[0],
+        y: midPoint[1] + 4,
+        fontSize: 12,
+        fontWeight: 500,
+        fill: isDark ? '#a3a6ad' : '#4e5969',
+        style: {
+          userSelect: 'none',
+          textAnchor: 'middle'
+        }
+      }, label)
+    ];
   }
 
   private getForeignObject(midPoint: number[], stroke: string, text: string) {

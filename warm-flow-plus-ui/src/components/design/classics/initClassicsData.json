@@ -95,7 +95,7 @@
       "sourceAnchorId": "start_1",
       "targetAnchorId": "submit_3",
       "startPoint": {
-        "x": 280,
+        "x": 285,
         "y": 200
       },
       "endPoint": {
@@ -104,7 +104,7 @@
       },
       "pointsList": [
         {
-          "x": 280,
+          "x": 285,
           "y": 200
         },
         {
@@ -128,7 +128,7 @@
         "y": 200
       },
       "endPoint": {
-        "x": 577,
+        "x": 572,
         "y": 200
       },
       "pointsList": [
@@ -137,7 +137,7 @@
           "y": 200
         },
         {
-          "x": 577,
+          "x": 572,
           "y": 200
         }
       ]

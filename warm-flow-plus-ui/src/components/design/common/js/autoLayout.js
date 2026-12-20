@@ -152,6 +152,7 @@ export const computeLayeredLayout = (nodes, edges) => {
   if (!Array.isArray(nodes) || nodes.length === 0) {
     return []
   }
+  const isRejectEdge = edge => edge?.skipType === 'REJECT' || edge?.properties?.skipType === 'REJECT'
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const nodeIndex = new Map(nodes.map((node, index) => [node.id, index]))
   const children = new Map(nodes.map(node => [node.id, []]))
@@ -163,6 +164,7 @@ export const computeLayeredLayout = (nodes, edges) => {
     const sourceId = edge?.sourceNodeId
     const targetId = edge?.targetNodeId
     if (
+      isRejectEdge(edge) ||
       !nodeById.has(sourceId) ||
       !nodeById.has(targetId) ||
       sourceId === targetId ||
@@ -363,6 +365,9 @@ export const computeEdgeRoutes = (positions, sizeById, edges) => {
   const posById = new Map(positions.map(p => [p.id, p]))
   const routes = new Map()
   edges.forEach(edge => {
+    if (edge?.skipType === 'REJECT' || edge?.properties?.skipType === 'REJECT') {
+      return
+    }
     const s = posById.get(edge.sourceNodeId)
     const t = posById.get(edge.targetNodeId)
     if (!s || !t) {
@@ -388,6 +393,88 @@ export const computeEdgeRoutes = (positions, sizeById, edges) => {
     // 标签：贴起点右侧，落在第一段水平线上方一点（条件分支名如 day>3 自然落在分支起点）
     const label = { x: Math.round(sRight + 14), y: Math.round(s.y - 12) }
     routes.set(edge.id, { points, label })
+  })
+  return routes
+}
+
+/**
+ * 为回退边（含 REJECT 退回线、目标在源左侧的反向线）计算底部外侧通道折线。
+ * 回退线不参与主流程分层，绕到整张图下方可以避免穿过节点与前进连线。
+ *
+ * @param {Array} positions computeLayeredLayout 的结果 [{id, x, y}]
+ * @param {Map} sizeById 节点 id → {width, height}
+ * @param {Array} edges [{id, sourceNodeId, targetNodeId, skipType}]
+ * @returns {Map} 边 id → { points: [{x, y}...], label: {x, y} | null }
+ */
+export const computeBackEdgeRoutes = (positions, sizeById, edges) => {
+  const routes = new Map()
+  if (!Array.isArray(positions) || positions.length === 0) {
+    return routes
+  }
+  const posById = new Map(positions.map(p => [p.id, p]))
+  let minY = Infinity
+  let maxY = -Infinity
+  const boundsById = new Map()
+  positions.forEach(position => {
+    const size = sizeById.get(position.id) || { width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT }
+    const left = position.x - size.width / 2
+    const right = position.x + size.width / 2
+    const top = position.y - size.height / 2
+    const bottom = position.y + size.height / 2
+    boundsById.set(position.id, { left, right, top, bottom })
+    minY = Math.min(minY, top)
+    maxY = Math.max(maxY, bottom)
+  })
+  let channelIndex = 0
+  const isVerticalBlocked = (x, fromY, toY, skipIds) => {
+    const y1 = Math.min(fromY, toY)
+    const y2 = Math.max(fromY, toY)
+    return positions.some(position => {
+      if (skipIds.has(position.id)) {
+        return false
+      }
+      const box = boundsById.get(position.id)
+      if (x < box.left - 2 || x > box.right + 2) {
+        return false
+      }
+      return box.top < y2 && box.bottom > y1
+    })
+  }
+  ;(edges || []).forEach(edge => {
+    const isReject = edge?.skipType === 'REJECT' || edge?.properties?.skipType === 'REJECT'
+    const source = posById.get(edge.sourceNodeId)
+    const target = posById.get(edge.targetNodeId)
+    if (!source || !target || (!isReject && target.x > source.x)) {
+      return
+    }
+    const sourceBox = boundsById.get(source.id)
+    const targetBox = boundsById.get(target.id)
+    const skipIds = new Set([source.id, target.id])
+    const topChannel = Math.round(minY - 40 - channelIndex * 26)
+    const bottomChannel = Math.round(maxY + 40 + channelIndex * 26)
+    const topBlocked = isVerticalBlocked(source.x, topChannel, sourceBox.top, skipIds)
+      || isVerticalBlocked(target.x, topChannel, targetBox.top, skipIds)
+    const bottomBlocked = isVerticalBlocked(source.x, sourceBox.bottom, bottomChannel, skipIds)
+      || isVerticalBlocked(target.x, targetBox.bottom, bottomChannel, skipIds)
+    const useTop = !topBlocked || bottomBlocked
+    channelIndex += 1
+    const sourceX = Math.round(source.x)
+    const targetX = Math.round(target.x)
+    const channelY = useTop ? topChannel : bottomChannel
+    const sourcePoint = { x: sourceX, y: Math.round(useTop ? sourceBox.top : sourceBox.bottom) }
+    const targetPoint = { x: targetX, y: Math.round(useTop ? targetBox.top : targetBox.bottom) }
+    routes.set(edge.id, {
+      points: [
+        sourcePoint,
+        { x: sourceX, y: channelY },
+        { x: targetX, y: channelY },
+        targetPoint
+      ],
+      label: {
+        x: Math.round((sourceX + targetX) / 2),
+        y: useTop ? channelY - 12 : channelY + 16
+      }
+    })
   })
   return routes
 }

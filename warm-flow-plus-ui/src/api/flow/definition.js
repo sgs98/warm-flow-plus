@@ -15,13 +15,14 @@ export function saveJson(data, onlyNodeSkip) {
 }
 
 // 获取流程定义
-export function queryDef(id) {
+export function queryDef(id, config = {}) {
   if (id) {
     id = '/' + id
   } else {
     id = ''
   }
   return request({
+    ...config,
     url: urlPrefix + 'warm-flow/query-def' + id,
     method: 'get'
   })

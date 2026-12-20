@@ -12,7 +12,7 @@
  * @author warm
  * @since 2026/9/26
  */
-import {isGateWay, isLabelOnNode} from '@/components/design/common/js/tool.js'
+import {isGateWay, isLabelOnNode} from './tool.js'
 
 const LAYER_HEIGHT = 140
 const MIN_GAP = 300
@@ -20,6 +20,20 @@ const CENTER_X = 700
 const TOP_Y = 100
 // 经典网关的标签画在菱形下方（与 tool.js 旧数据回退约定一致）
 const GATEWAY_LABEL_OFFSET = 40
+const BOUNDARY_EVENT_TYPES = new Set(['TIMER_BOUNDARY', 'MESSAGE_BOUNDARY', 'ERROR_BOUNDARY'])
+
+function isBoundaryEventNode(node) {
+  const eventType = node?.properties?.eventType
+  return typeof eventType === 'string' && BOUNDARY_EVENT_TYPES.has(eventType)
+}
+
+function resolveBoundaryHost(node, nodes, nodeById) {
+  const attached = node?.properties?.attachedToNodeCode
+  if (!attached) return null
+  if (nodeById.has(attached)) return attached
+  const match = nodes.find(item => item.id === attached || item.properties?.nodeCode === attached)
+  return match ? match.id : null
+}
 
 // 仿钉钉各节点类型的尺寸（边线路由与锚点计算依赖）
 const MIMIC_SIZE = {
@@ -48,15 +62,70 @@ export const relayoutToMimic = (nodes, edges) => {
   if (!start) {
     return false
   }
+  // 同层兄弟节点的左右顺序沿用原始 x，避免多轮重排后分支左右互换。
+  const originalX = new Map(nodes.map(node => [node.id, Number(node.x) || 0]))
 
-  // 邻接表
+  // 先识别回退边（REJECT 退回线等），避免回边把主干节点逐层顶下去。
+  // 与 autoLayout 的分层口径保持一致：DFS 栈上的目标即为回边，不参与分层与双亲均值。
+  const isRejectEdge = edge => edge.skipType === 'REJECT' || edge.properties?.skipType === 'REJECT'
+  const layoutEdges = edges.filter(edge => nodeById.has(edge.sourceNodeId)
+    && nodeById.has(edge.targetNodeId) && !isRejectEdge(edge))
+  const allChildren = new Map(nodes.map(node => [node.id, []]))
+  layoutEdges.forEach(edge => {
+    allChildren.get(edge.sourceNodeId).push(edge.targetNodeId)
+  })
+  const state = new Map(nodes.map(node => [node.id, 0]))
+  const backEdgeKeys = new Set()
+  const visit = rootId => {
+    const stack = [{ id: rootId, index: 0 }]
+    state.set(rootId, 1)
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]
+      const kids = allChildren.get(frame.id) || []
+      if (frame.index >= kids.length) {
+        state.set(frame.id, 2)
+        stack.pop()
+        continue
+      }
+      const childId = kids[frame.index++]
+      const childState = state.get(childId)
+      if (childState === 1) {
+        backEdgeKeys.add(`${frame.id}\u0000${childId}`)
+      } else if (childState === 0) {
+        state.set(childId, 1)
+        stack.push({ id: childId, index: 0 })
+      }
+    }
+  }
+  ;[start.id, ...nodes.map(node => node.id)].forEach(nodeId => {
+    if (state.get(nodeId) === 0) {
+      visit(nodeId)
+    }
+  })
+
+  // 前向边邻接表
   const parents = new Map(nodes.map(node => [node.id, []]))
   const children = new Map(nodes.map(node => [node.id, []]))
-  edges.forEach(edge => {
-    if (nodeById.has(edge.sourceNodeId) && nodeById.has(edge.targetNodeId)) {
+  layoutEdges.forEach(edge => {
+    if (!backEdgeKeys.has(`${edge.sourceNodeId}\u0000${edge.targetNodeId}`)) {
       parents.get(edge.targetNodeId).push(edge.sourceNodeId)
       children.get(edge.sourceNodeId).push(edge.targetNodeId)
     }
+  })
+
+  // 边界事件通过 attachedToNodeCode 附着在宿主任务上，没有显式入口连线；
+  // 拓扑分层时补一条宿主 → 边界的隐式关系，再把边界分支整体上提一层，
+  // 使边界事件与宿主任务同层、处理分支接在其下方，而不是和开始节点叠在顶层。
+  const boundaryHosts = new Map()
+  nodes.forEach(node => {
+    if (!isBoundaryEventNode(node)) return
+    const hostId = resolveBoundaryHost(node, nodes, nodeById)
+    if (hostId && hostId !== node.id) boundaryHosts.set(node.id, hostId)
+  })
+  const layerChildren = new Map(nodes.map(node => [node.id, [...children.get(node.id)]]))
+  boundaryHosts.forEach((hostId, boundaryId) => {
+    const list = layerChildren.get(hostId)
+    if (list && !list.includes(boundaryId)) list.push(boundaryId)
   })
 
   // 1) 拓扑分层：y = 最长路径层数 × 层高（防环：只允许沿未定层节点前进）
@@ -67,7 +136,7 @@ export const relayoutToMimic = (nodes, edges) => {
   while (queue.length > 0) {
     const current = queue.shift()
     const nextLayer = layer.get(current) + 1
-    children.get(current).forEach(childId => {
+    layerChildren.get(current).forEach(childId => {
       if (!layer.has(childId)) {
         layer.set(childId, nextLayer)
         queue.push(childId)
@@ -78,23 +147,25 @@ export const relayoutToMimic = (nodes, edges) => {
       }
     })
   }
-
-  // 2) 拓扑序（按层升序、同层稳定），x 先取双亲均值
-  const ordered = [...nodes].sort((a, b) => (layer.get(a.id) ?? 0) - (layer.get(b.id) ?? 0))
-  ordered.forEach(node => {
-    const parentIds = parents.get(node.id)
-    if (!parentIds || parentIds.length === 0) {
-      node.x = node === start ? CENTER_X : (node.x ?? CENTER_X)
-    } else {
-      const parentXs = parentIds.map(id => nodeById.get(id).x).filter(x => x !== undefined)
-      node.x = parentXs.length > 0
-        ? parentXs.reduce((sum, x) => sum + x, 0) / parentXs.length
-        : CENTER_X
+  const boundaryBranchNodes = new Set()
+  boundaryHosts.forEach((_, boundaryId) => {
+    const pending = [boundaryId]
+    while (pending.length > 0) {
+      const id = pending.pop()
+      if (boundaryBranchNodes.has(id)) continue
+      boundaryBranchNodes.add(id)
+      ;(children.get(id) || []).forEach(childId => pending.push(childId))
     }
-    node.y = TOP_Y + (layer.get(node.id) ?? 0) * LAYER_HEIGHT
+  })
+  boundaryBranchNodes.forEach(id => {
+    if (layer.has(id)) {
+      layer.set(id, Math.max(0, layer.get(id) - 1))
+    }
   })
 
-  // 3) 逐层消解碰撞：保持该层均值不动，以 MIN_GAP 均匀展开
+  // 2) 拓扑序（按层升序、同层稳定）：先算主链节点 x（取双亲均值），
+  //    边界事件放到所在层最右侧，处理分支再沿自己的父节点向下排布。
+  const ordered = [...nodes].sort((a, b) => (layer.get(a.id) ?? 0) - (layer.get(b.id) ?? 0))
   const byLayer = new Map()
   ordered.forEach(node => {
     const key = layer.get(node.id) ?? 0
@@ -105,13 +176,38 @@ export const relayoutToMimic = (nodes, edges) => {
   })
   ;[...byLayer.keys()].sort((a, b) => a - b).forEach(key => {
     const row = byLayer.get(key)
-    if (row.length <= 1) {
-      return
+    const normalRow = row.filter(node => !boundaryHosts.has(node.id))
+    const boundaryRow = row.filter(node => boundaryHosts.has(node.id))
+    normalRow.forEach(node => {
+      const parentIds = parents.get(node.id)
+      if (!parentIds || parentIds.length === 0) {
+        node.x = node === start ? CENTER_X : (node.x ?? CENTER_X)
+      } else {
+        const parentXs = parentIds.map(id => nodeById.get(id).x).filter(x => x !== undefined)
+        node.x = parentXs.length > 0
+          ? parentXs.reduce((sum, x) => sum + x, 0) / parentXs.length
+          : CENTER_X
+      }
+      node.y = TOP_Y + key * LAYER_HEIGHT
+    })
+
+    // 3) 逐层消解碰撞：保持该层均值不动，以 MIN_GAP 均匀展开
+    if (normalRow.length > 1) {
+      normalRow.sort((a, b) => (originalX.get(a.id) - originalX.get(b.id)) || (a.x - b.x))
+      const mean = normalRow.reduce((sum, node) => sum + node.x, 0) / normalRow.length
+      normalRow.forEach((node, index) => {
+        node.x = mean + (index - (normalRow.length - 1) / 2) * MIN_GAP
+      })
     }
-    row.sort((a, b) => a.x - b.x)
-    const mean = row.reduce((sum, node) => sum + node.x, 0) / row.length
-    row.forEach((node, index) => {
-      node.x = mean + (index - (row.length - 1) / 2) * MIN_GAP
+
+    let rightMost = normalRow.length
+      ? Math.max(...normalRow.map(node => node.x))
+      : CENTER_X
+    boundaryRow.sort((a, b) => (originalX.get(a.id) - originalX.get(b.id)) || String(a.id).localeCompare(String(b.id)))
+    boundaryRow.forEach(node => {
+      rightMost += MIN_GAP
+      node.x = rightMost
+      node.y = TOP_Y + key * LAYER_HEIGHT
     })
   })
 

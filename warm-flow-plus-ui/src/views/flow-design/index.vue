@@ -206,7 +206,7 @@ import {
   resetEdgeTextPositions,
   resetHistory
 } from "@/components/design/common/js/relayout";
-import { applyLayeredLayout, computeLayeredLayout, computeEdgeRoutes } from "@/components/design/common/js/autoLayout";
+import { applyLayeredLayout, computeBackEdgeRoutes, computeLayeredLayout, computeEdgeRoutes } from "@/components/design/common/js/autoLayout";
 import { updateEdges } from "@/components/design/mimic/js/mimic";
 import { ElMessageBox } from 'element-plus';
 import StartC from "@/components/design/classics/js/start";
@@ -234,7 +234,7 @@ import {addBetweenNode, addServiceNode, addGatewayNode, addEventNode, gatewayAdd
 import EdgeTooltip from "@/components/design/mimic/vue/EdgeTooltip.vue";
 import DiagramSidebar from "@/components/design/common/vue/DiagramSidebar.vue";
 import { useDark } from '@/composables/useDark';
-import { setupAuthListener, cleanupAuthListener } from '@/utils/runtimeAuth';
+import { setupAuthListener, cleanupAuthListener, requestAuthFromParent, onRuntimeAuthChange } from '@/utils/runtimeAuth';
 import SimulationDock from './SimulationDock.vue'
 import DesignerToolbar from './DesignerToolbar.vue'
 import { useFlowSimulation } from './useFlowSimulation'
@@ -281,15 +281,95 @@ function fitViewIfMobile() {
 /** 自适应显示全部节点（所有端）：打开 / 进入流程设计 / 点击「自适应」按钮时使用 */
 function fitViewAll() {
   const lfInst = lf.value;
-  if (!lfInst?.fitView) return;
-  lfInst.fitView(40, 20);
-  // fitView 会把节点较少的流程放大到撑满画布，这里限制最大缩放 100%：
-  // 流程大 -> 缩小铺满；流程小 -> 保持原始大小并居中，避免进来就糊脸
-  const scale = lfInst.getTransform ? lfInst.getTransform().SCALE_X : 1;
-  if (scale && scale > 1) {
-    lfInst.resetZoom ? lfInst.resetZoom() : lfInst.zoom(1);
-    if (lfInst.translateCenter) lfInst.translateCenter();
+  const graphModel = lfInst?.graphModel;
+  if (!graphModel || !graphModel.nodes?.length) return;
+  const root = graphModel.rootEl || containerRef.value;
+  const containerWidth = graphModel.width || root?.clientWidth || 0;
+  const containerHeight = graphModel.height || root?.clientHeight || 0;
+  const transform = graphModel.transformModel;
+  const bounds = canvasGraphBounds(graphModel);
+  if (!bounds || !transform || !containerWidth || !containerHeight) {
+    if (lfInst?.fitView) lfInst.fitView(40, 20);
+    return;
   }
+  const insets = canvasFitInsets(root);
+  const availableWidth = Math.max(1, containerWidth - insets.left - insets.right);
+  const availableHeight = Math.max(1, containerHeight - insets.top - insets.bottom);
+  // fitView 会把节点较少的流程放大到撑满画布，这里限制最大缩放 100%：
+  // 流程大 -> 缩小铺满安全区域；流程小 -> 保持原始大小并在安全区域居中。
+  let scale = Math.min(
+    (availableWidth - 16) / Math.max(bounds.width, 1),
+    (availableHeight - 16) / Math.max(bounds.height, 1),
+    1
+  );
+  scale = Math.max(scale, 0.2);
+  transform.resetZoom();
+  transform.zoom(scale);
+  transform.focusOn(bounds.centerX, bounds.centerY, containerWidth, containerHeight);
+  const offsetX = (insets.left + availableWidth / 2) - containerWidth / 2;
+  const offsetY = (insets.top + availableHeight / 2) - containerHeight / 2;
+  if (offsetX || offsetY) {
+    transform.translate(offsetX, offsetY);
+  }
+}
+
+/** 悬浮工具栏和左侧节点栏覆盖在画布上，适配视图时需要留出安全区 */
+function canvasFitInsets(container) {
+  const containerRect = container?.getBoundingClientRect?.();
+  const insets = { top: 24, left: 24, right: 24, bottom: 24 };
+  if (!containerRect) return insets;
+  const toolbar = document.querySelector('.design-toolbar');
+  if (toolbar) {
+    const rect = toolbar.getBoundingClientRect();
+    if (rect.height > 0) {
+      insets.top = Math.max(insets.top, rect.bottom - containerRect.top + 14);
+    }
+  }
+  const palette = document.querySelector('.diagram-sidebar');
+  if (palette && palette.offsetParent !== null) {
+    const rect = palette.getBoundingClientRect();
+    if (rect.width > 0) {
+      insets.left = Math.max(insets.left, rect.right - containerRect.left + 14);
+    }
+  } else if (isClassics(logicJson.value?.modelValue)) {
+    insets.left = Math.max(insets.left, 84);
+  }
+  return insets;
+}
+
+/** 计算所有节点的画布坐标包围盒（含描边） */
+function canvasGraphBounds(graphModel) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  ;(graphModel.nodes || []).forEach(node => {
+    const width = Number(node.width) || 0;
+    const height = Number(node.height) || 0;
+    let strokeWidth = 0;
+    try {
+      strokeWidth = Number(node.getNodeStyle?.()?.strokeWidth) || 0;
+    } catch (error) {
+      strokeWidth = 0;
+    }
+    const halfWidth = width / 2 + strokeWidth;
+    const halfHeight = height / 2 + strokeWidth;
+    minX = Math.min(minX, node.x - halfWidth);
+    maxX = Math.max(maxX, node.x + halfWidth);
+    minY = Math.min(minY, node.y - halfHeight);
+    maxY = Math.max(maxY, node.y + halfHeight);
+  });
+  if (![minX, minY, maxX, maxY].every(Number.isFinite)) return null;
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2
+  };
 }
 
 const onlyDesignShow = ref(false);
@@ -357,7 +437,8 @@ function applyAutoLayout() {
   const edges = edgeModels.map(edge => ({
     id: edge.id,
     sourceNodeId: edge.sourceNodeId,
-    targetNodeId: edge.targetNodeId
+    targetNodeId: edge.targetNodeId,
+    skipType: edge.properties?.skipType
   }));
   const positions = computeLayeredLayout(nodes, edges);
   if (!applyLayeredLayout(lf.value, positions)) return false;
@@ -368,6 +449,7 @@ function applyAutoLayout() {
     height: Number.isFinite(node.height) && node.height > 0 ? node.height : 80,
   }]));
   const routeMap = computeEdgeRoutes(positions, sizeById, edges);
+  computeBackEdgeRoutes(positions, sizeById, edges).forEach((route, edgeId) => routeMap.set(edgeId, route));
   const graphData = lf.value.getGraphData();
   graphData.edges.forEach(edge => {
     const route = routeMap.get(edge.id);
@@ -499,8 +581,13 @@ function updateCanvasNodeCount() {
 // ========== 未保存标记 / 撤销重做可用性 ==========
 // 画布上的一切编辑都会进 LogicFlow 历史栈，用 history:change 统一驱动，无需逐处埋点
 const dirty = ref(false);
+const canvasReady = ref(false);
 const canUndo = ref(false);
 const canRedo = ref(false);
+let definitionLoadInFlight = false;
+let definitionAuthWaiting = false;
+let definitionAuthSignal = false;
+let disposeRuntimeAuthRetry = null;
 
 // 写入 / 清除「校验错误标记」本身也会进历史栈（它不是用户的编辑内容），
 // 用一个短窗口屏蔽，避免保存成功后「未保存」小圆点又亮起来
@@ -511,6 +598,94 @@ function markDirty() {
 }
 function suppressDirty(duration = 400) {
   _suppressDirtyUntil = Date.now() + duration;
+}
+
+let _boundaryLinkFrame = null;
+
+function scheduleBoundaryAttachmentSync() {
+  if (_boundaryLinkFrame != null) return;
+  const raf = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame
+    : (callback) => setTimeout(callback, 16);
+  _boundaryLinkFrame = raf(() => {
+    _boundaryLinkFrame = null;
+    syncBoundaryAttachmentLinks();
+  });
+}
+
+/**
+ * 为边界事件绘制附着连线（虚线，无箭头），经典与仿钉钉模式均适用。
+ * 边界事件通过 attachedToNodeCode 附着而不是普通流转边，若不画连接会像独立并行分支。
+ * 图层插入 LogicFlow 的 .lf-base 内，跟随画布平移/缩放自动变换。
+ */
+function syncBoundaryAttachmentLinks() {
+  const container = containerRef.value || proxy.$refs.containerRef;
+  const base = container?.querySelector?.('.lf-base');
+  if (!base) return;
+  base.querySelectorAll('.wf-boundary-link-layer').forEach(layer => layer.remove());
+  const lfInst = lf.value;
+  if (!lfInst?.graphModel) return;
+  const boundaryTypes = new Set(['TIMER_BOUNDARY', 'MESSAGE_BOUNDARY', 'ERROR_BOUNDARY']);
+  const nodes = lfInst.graphModel.nodes || [];
+  const links = [];
+  nodes.forEach(node => {
+    const eventType = String(node?.properties?.eventType || '');
+    if (!boundaryTypes.has(eventType)) return;
+    const attached = node.properties?.attachedToNodeCode;
+    if (!attached) return;
+    const host = nodes.find(item => item.id === attached || item.properties?.nodeCode === attached);
+    if (!host) return;
+    const widthOf = item => Number(item.width) || Number(item.properties?.width) || 260;
+    const heightOf = item => Number(item.height) || Number(item.properties?.height) || 76;
+    const hostWidth = widthOf(host);
+    const hostHeight = heightOf(host);
+    const eventWidth = widthOf(node);
+    const eventHeight = heightOf(node);
+    const dx = node.x - host.x;
+    const dy = node.y - host.y;
+    let start;
+    let end;
+    let path;
+    if (Math.abs(dx) >= Math.abs(dy) * 0.5) {
+      const goingRight = dx >= 0;
+      start = { x: host.x + (goingRight ? hostWidth / 2 : -hostWidth / 2), y: host.y };
+      end = { x: node.x + (goingRight ? -eventWidth / 2 : eventWidth / 2), y: node.y };
+      if (Math.abs(start.y - end.y) < 1) {
+        path = `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
+      } else {
+        const midX = (start.x + end.x) / 2;
+        path = `M ${start.x} ${start.y} C ${midX} ${start.y}, ${midX} ${end.y}, ${end.x} ${end.y}`;
+      }
+    } else {
+      const goingDown = dy >= 0;
+      start = { x: host.x, y: host.y + (goingDown ? hostHeight / 2 : -hostHeight / 2) };
+      end = { x: node.x, y: node.y + (goingDown ? -eventHeight / 2 : eventHeight / 2) };
+      if (Math.abs(start.x - end.x) < 1) {
+        path = `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
+      } else {
+        const midY = (start.y + end.y) / 2;
+        path = `M ${start.x} ${start.y} C ${start.x} ${midY}, ${end.x} ${midY}, ${end.x} ${end.y}`;
+      }
+    }
+    links.push({ path, start });
+  });
+  if (!links.length) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const layer = document.createElementNS(ns, 'g');
+  layer.setAttribute('class', 'wf-boundary-link-layer');
+  links.forEach(link => {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('class', 'wf-boundary-link');
+    path.setAttribute('d', link.path);
+    layer.appendChild(path);
+    const anchor = document.createElementNS(ns, 'circle');
+    anchor.setAttribute('class', 'wf-boundary-link-anchor');
+    anchor.setAttribute('cx', link.start.x);
+    anchor.setAttribute('cy', link.start.y);
+    anchor.setAttribute('r', 4);
+    layer.appendChild(anchor);
+  });
+  base.insertBefore(layer, base.firstChild);
 }
 
 // ========== 保存前检查 ==========
@@ -644,12 +819,36 @@ function onGlobalKeydown(e) {
 
 /**
  * 关闭 / 刷新页面拦截：画布上有未保存改动时让浏览器弹确认，
- * 避免「改完直接关标签页」把配置丢掉（嵌入模式由宿主页面负责，这里不额外处理）。
+ * 避免「改完直接关标签页」把配置丢掉。同源嵌入时同时挂到父窗口，
+ * 覆盖宿主页面刷新 / 关闭标签页场景（跨域宿主仍由自身 window 兜底）。
  */
+let parentBeforeUnloadWindow = null;
+
 function onBeforeUnload(e) {
   if (!dirty.value) return;
   e.preventDefault();
   e.returnValue = '';
+}
+
+function bindParentBeforeUnload() {
+  if (parentBeforeUnloadWindow || window.parent === window) return;
+  try {
+    if (window.parent.location.origin !== window.location.origin) return;
+    parentBeforeUnloadWindow = window.parent;
+    parentBeforeUnloadWindow.addEventListener('beforeunload', onBeforeUnload);
+  } catch (error) {
+    parentBeforeUnloadWindow = null;
+  }
+}
+
+function cleanupParentBeforeUnload() {
+  if (!parentBeforeUnloadWindow) return;
+  try {
+    parentBeforeUnloadWindow.removeEventListener('beforeunload', onBeforeUnload);
+  } catch (error) {
+    // iframe 已卸载或父窗口不可访问时忽略
+  }
+  parentBeforeUnloadWindow = null;
 }
 
 /**
@@ -717,6 +916,8 @@ onMounted(() => {
     window.addEventListener('keydown', onGlobalKeydown);
     // 有未保存改动时拦截关闭 / 刷新（避免改完直接关标签页丢配置）
     window.addEventListener('beforeunload', onBeforeUnload);
+    bindParentBeforeUnload();
+    window.addEventListener('pagehide', cleanupParentBeforeUnload);
     // 标记当前处于设计器页面：供经典节点设计态语义色判断（业务侧实例进度图不受影响）
     window.__WF_FLOW_DESIGN_MODE__ = true;
     if (!appParams.value) appStore.fetchConfig();
@@ -734,7 +935,55 @@ onMounted(() => {
     // 注册 postMessage 凭证桥接：父页面发送 { method: 'auth', token, ... } 注入请求头
     setupAuthListener();
 
-    queryDef(definitionId.value).then(res => {
+    // 首次 queryDef 因 401 失败时，登录完成（Cookie 建立或宿主重新下发凭证）后可自动恢复初始化，
+    // 无需整页刷新；重试保持静默避免重复弹错。
+    window.addEventListener('focus', retryDefinitionLoadIfAuthWaiting);
+    document.addEventListener('visibilitychange', onDefinitionVisibilityChange);
+    disposeRuntimeAuthRetry = onRuntimeAuthChange(() => {
+      definitionAuthSignal = true;
+      if (!definitionLoadInFlight) retryDefinitionLoadIfAuthWaiting();
+    });
+    loadDefinitionForDesign();
+})
+
+function isDefinitionAuthError(error) {
+  const status = error?.response?.status;
+  return status === 401 || status === 403;
+}
+
+function retryDefinitionLoadIfAuthWaiting() {
+  if (!definitionAuthWaiting) return;
+  loadDefinitionForDesign({ retry: true });
+}
+
+function onDefinitionVisibilityChange() {
+  if (document.visibilityState === 'visible') retryDefinitionLoadIfAuthWaiting();
+}
+
+async function loadDefinitionForDesign({ retry = false } = {}) {
+  if (definitionLoadInFlight || canvasReady.value) return;
+  definitionLoadInFlight = true;
+  try {
+    const res = await queryDef(definitionId.value, retry ? { suppressErrorMessage: true } : {});
+    definitionAuthWaiting = false;
+    definitionAuthSignal = false;
+    applyLoadedDefinition(res);
+  } catch (error) {
+    if (isDefinitionAuthError(error)) {
+      definitionAuthWaiting = true;
+      // 通知嵌入宿主重新下发凭证；独立 Cookie 场景等待窗口重新聚焦/可见时重试
+      requestAuthFromParent();
+    }
+  } finally {
+    definitionLoadInFlight = false;
+    if (definitionAuthSignal && definitionAuthWaiting) {
+      definitionAuthSignal = false;
+      loadDefinitionForDesign({ retry: true });
+    }
+  }
+}
+
+function applyLoadedDefinition(res) {
     jsonString.value = res.data;
     if (res.data.isPublish && res.data.isPublish !== 0) {
       disabled.value = true
@@ -765,15 +1014,17 @@ onMounted(() => {
     nextTick(() => {
       handleModelValueUpdate();
       // 常驻面板：定义信息载入后刷新脏检测基准，否则一进页面就显示「未保存」
-      nextTick(() => proxy.$refs.baseInfoRef?.markClean?.());
+      nextTick(() => {
+        proxy.$refs.baseInfoRef?.markClean?.();
+        canvasReady.value = true;
+      });
       // 新建流程：没有定义 id，侧栏停在流程配置并聚焦第一个必填字段
       if (!definitionId.value && !onlyDesignShow.value) {
         openBaseInfo();
         nextTick(() => proxy.$refs.baseInfoRef?.focusFirstField?.());
       }
     });
-  });
-})
+}
 
 
 // 提取初始化逻辑到单独的函数
@@ -883,6 +1134,7 @@ function initLogicFlow() {
       fitViewAll();
       // 渲染后刷新画布节点计数（空态引导依赖）
       updateCanvasNodeCount();
+      nextTick(syncBoundaryAttachmentLinks);
     }
     // 重新初始化画布（切换设计器模型 / 重载）后复位画布辅助状态：插件实例是新建的，
     // 框选模式必须复位（否则空白拖拽会一直让给拉框），小地图按开关恢复
@@ -946,11 +1198,17 @@ onUnmounted(() => {
   lf.value?.extension?.miniMap?.hide();
   cleanupMessageListener();
   cleanupAuthListener();
+  disposeRuntimeAuthRetry?.();
+  disposeRuntimeAuthRetry = null;
+  window.removeEventListener('focus', retryDefinitionLoadIfAuthWaiting);
+  document.removeEventListener('visibilitychange', onDefinitionVisibilityChange);
   clearTimeout(_panelResizeTimer);
   window.removeEventListener('resize', handleMobileResize);
   window.removeEventListener('resize', onViewportResize);
   window.removeEventListener('keydown', onGlobalKeydown);
   window.removeEventListener('beforeunload', onBeforeUnload);
+  window.removeEventListener('pagehide', cleanupParentBeforeUnload);
+  cleanupParentBeforeUnload();
   // 离开设计器页面，复位设计态标记
   window.__WF_FLOW_DESIGN_MODE__ = false;
 });
@@ -1476,6 +1734,7 @@ function initEvent() {
     canUndo.value = !!args?.data?.undoAble
     canRedo.value = !!args?.data?.redoAble
     markDirty()
+    scheduleBoundaryAttachmentSync()
   })
 
   if (!isClassics(logicJson.value.modelValue)) {
@@ -1944,6 +2203,25 @@ html.dark .sidebar-handle:focus-visible {
 .container :deep(.lf-canvas-overlay),
 .container :deep(.lf-graph) {
   touch-action: none;
+}
+
+/* 边界事件附着连线：虚线无箭头，表示附着触发而非流转走向 */
+.wf-boundary-link-layer {
+  pointer-events: none;
+}
+
+.wf-boundary-link {
+  fill: none;
+  stroke: var(--wf-primary, #409eff);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+  opacity: .8;
+  vector-effect: non-scaling-stroke;
+}
+
+.wf-boundary-link-anchor {
+  fill: var(--wf-primary, #409eff);
+  opacity: .85;
 }
 
 /* 确保 SVG 画布在移动端可见且有正确尺寸（真机关键修复） */

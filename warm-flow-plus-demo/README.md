@@ -37,7 +37,7 @@ mysql -uroot -p warm-flow < warm-flow-demo/src/main/resources/sql/data.sql
 
 ```bash
 cd warm-flow-demo
-mvn spring-boot:run            # 或打包 java -jar target/warm-flow-demo-2.1.2.jar
+mvn spring-boot:run            # 或打包 java -jar target/warm-flow-demo-2.1.3.jar
 ```
 
 前端：
@@ -59,16 +59,16 @@ pnpm dev                      # http://localhost:5173
 
 ```bash
 # 导出为文件
-curl -OJ "http://localhost:8080/api/definitions/{id}/export"
+curl -OJ "http://localhost:18080/api/definitions/{id}/export"
 
 # 导入文件，返回新流程定义主键
-curl -F "file=@leave_1.json" "http://localhost:8080/api/definitions/import"
+curl -F "file=@leave_1.json" "http://localhost:18080/api/definitions/import"
 ```
 
 注意：
 
 - 监听器类路径、自定义表单 `formPath` 等按名称原样带过去，导入环境需存在同名实现，否则运行时才报错。
-- 前端无论走 vite 代理还是直连 8080，POST/PUT/DELETE 都会带 `Origin`，后端 `WebConfig` 已对 `/api/**` 放开本地联调跨域（`allowedOriginPatterns("*")`）；来源不在白名单时 Spring 会直接返回 403，正式集成请自行收紧。改完 CORS 需要重启后端才生效。
+- 前端无论走 vite 代理还是直连 18080，POST/PUT/DELETE 都会带 `Origin`，后端 `WebConfig` 已对 `/api/**` 放开本地联调跨域（`allowedOriginPatterns("*")`）；来源不在白名单时 Spring 会直接返回 403，正式集成请自行收紧。改完 CORS 需要重启后端才生效。
 - 引擎 `importIs` 按 JVM 默认字符集读取文件（JDK 18+ 默认 UTF-8）；若在 JDK 17 且默认字符集非 UTF-8 的环境（如部分 Windows）导入含中文的文件，可用 `-Dfile.encoding=UTF-8` 启动。
 
 ## 设计器试运行
@@ -120,7 +120,7 @@ Demo 内置三种服务任务执行方式的示例处理器（`org.dromara.warm.
 注意版本可编辑性：warm-flow 中**已发布**与**已失效**的流程定义在设计器里是只读的（引擎契约：发布即冻结），发起流程也要求已发布版本。要修改示例先复制新版本（Demo 前端列表页为「复制并设计」，也可直接调用接口）：
 
 ```bash
-curl -X POST "http://localhost:8080/api/definitions/{已发布定义主键}/copy"   # 返回新版本主键，未发布、可编辑
+curl -X POST "http://localhost:18080/api/definitions/{已发布定义主键}/copy"   # 返回新版本主键，未发布、可编辑
 ```
 
 编辑完成后再发布；发布后同一流程编码的旧版本会转为失效，保证一个流程编码只有一个当前发布版本。
@@ -157,7 +157,7 @@ curl -X POST "http://localhost:8080/api/definitions/{已发布定义主键}/copy
 等价的发起请求（`day` 是条件出口用的流程变量）：
 
 ```bash
-curl -X POST http://localhost:8080/api/instances -H "Content-Type: application/json" -b wf-cookie.txt \
+curl -X POST http://localhost:18080/api/instances -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"flowCode":"demo_gateway_classic","businessId":"gw-demo-1","variables":{"day":4}}'
 ```
 
@@ -190,7 +190,7 @@ curl -X POST http://localhost:8080/api/instances -H "Content-Type: application/j
 发起：
 
 ```bash
-curl -X POST http://localhost:8080/api/instances -H "Content-Type: application/json" -b wf-cookie.txt \
+curl -X POST http://localhost:18080/api/instances -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"flowCode":"demo_sequence_sign","businessId":"seq-demo-1"}'
 ```
 
@@ -319,13 +319,13 @@ Demo 以 `warm-flow.logic-delete=false`（物理删除）运行：引擎自身�
 
 ```bash
 # 分页查询等待记录（默认只查定时类事件，按下次触发时间升序，每页 10 条）
-curl "http://localhost:8080/api/event-waits?statuses=WAITING&flowCode=demo_event_refund"
+curl "http://localhost:18080/api/event-waits?statuses=WAITING&flowCode=demo_event_refund"
 
 # 含消息 / 错误类事件；消息名 / 错误码走 eventName
-curl "http://localhost:8080/api/event-waits?timerOnly=false&eventTypes=MESSAGE_CATCH&businessId=biz-1001"
+curl "http://localhost:18080/api/event-waits?timerOnly=false&eventTypes=MESSAGE_CATCH&businessId=biz-1001"
 
 # 各状态计数（与列表同条件，状态条件由接口逐个覆盖）
-curl "http://localhost:8080/api/event-waits/summary?timerOnly=false"
+curl "http://localhost:18080/api/event-waits/summary?timerOnly=false"
 ```
 
 可组合条件见引擎 `EventWaitQuery`（`WorkflowService.pageEventWaits`）；示例接口固定按下次触发时间升序、不暴露排序参数，排序白名单校验属引擎侧能力。`businessId` 与 `instanceId(s)`、`flowCode` 与 `definitionId(s)` 互斥同时出现会报错，解析不到主键时按空结果返回。
@@ -348,17 +348,17 @@ curl "http://localhost:8080/api/event-waits/summary?timerOnly=false"
 
 ```bash
 # 消息启动（businessId 自定；引擎不按 businessId 去重，重复调用会创建多个实例，幂等需业务侧自行保证）
-curl -X POST http://localhost:8080/api/instances/message \
+curl -X POST http://localhost:18080/api/instances/message \
   -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"flowCode":"demo_event_risk_wait","businessId":"biz-1001","eventName":"order.paid","variables":{"orderId":"1001"}}'
 
 # 风控结果回调（触发后实例推进到对账确认）
-curl -X POST http://localhost:8080/api/instances/{instanceId}/messages \
+curl -X POST http://localhost:18080/api/instances/{instanceId}/messages \
   -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"eventName":"risk.result","variables":{"riskLevel":"low"}}'
 
 # 查看最近的消息发布记录（MESSAGE_THROW / MESSAGE_END 由 DemoEventPublisher 记录）
-curl http://localhost:8080/api/events/published
+curl http://localhost:18080/api/events/published
 ```
 
 ### 案例 3：账号注销-冷静期（`demo_event_cooldown.json`）
@@ -380,7 +380,7 @@ curl http://localhost:8080/api/events/published
 自动判定之外，引擎仍提供手动抛错 API（Demo 前端不放按钮），可用 curl 演示：
 
 ```bash
-curl -X POST http://localhost:8080/api/tasks/{taskId}/errors \
+curl -X POST http://localhost:18080/api/tasks/{taskId}/errors \
   -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"errorCode":"PAY_FAILED","message":"卡余额不足"}'
 ```
@@ -397,7 +397,7 @@ curl -X POST http://localhost:8080/api/tasks/{taskId}/errors \
 
 ```bash
 # veto=1：终止结束触发，质检复核未办待办按「失效」归档（历史里可见），实例状态置「终止」
-curl -X POST http://localhost:8080/api/tasks -H "Content-Type: application/json" -b wf-cookie.txt \
+curl -X POST http://localhost:18080/api/tasks -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"taskId":<id>,"message":"严重异常","variables":{"veto":"1"}}'
 ```
 
@@ -414,7 +414,7 @@ curl -X POST http://localhost:8080/api/tasks -H "Content-Type: application/json"
 体验要点：它不是人工发起的流程，而是**被案例 3 抛出的消息启动的下游流程**——走完案例 3 并确认终审后，「事件测试」页会多出一个停在「发送注销通知」的实例（admin 待办），后端日志出现 `[消息订阅示例] 已按消息 membership.cancelled 启动下游流程 demo_event_notify，实例 ...`；也可点卡片上的「消息启动」手工创建实例。链路代码见 `DemoEventPublisher`（引擎 → 宿主）与 `DemoMessageSubscriber`（收到消息后 `startByMessage` 启动本流程）；不想要这条下游链路，删掉 `DemoMessageSubscriber` 即可。等价 curl：
 
 ```bash
-curl -X POST http://localhost:8080/api/instances/message \
+curl -X POST http://localhost:18080/api/instances/message \
   -H "Content-Type: application/json" -b wf-cookie.txt \
   -d '{"flowCode":"demo_event_notify","businessId":"notify-1","eventName":"membership.cancelled","variables":{"reason":"user-request"}}'
 ```
@@ -446,13 +446,13 @@ Demo 已接入**演示级登录认证**（完整可运行的参考实现）：
 使用 `@FlowExpressionBean` 声明可被流程表达式调用的 Bean/方法，未声明的 Bean 默认拒绝，详见
 [SpEL 表达式安全配置](../warm-flow-plus-plugin/warm-flow-plus-plugin-modes/warm-flow-plus-plugin-modes-sb/README.md)。
 
-快速自检：未登录状态访问 `curl -i http://localhost:8080/warm-flow/query-def` 或
-`curl -i http://localhost:8080/api/definitions`，应返回 HTTP 401。
+快速自检：未登录状态访问 `curl -i http://localhost:18080/warm-flow/query-def` 或
+`curl -i http://localhost:18080/api/definitions`，应返回 HTTP 401。
 
 接口调试前先登录并把 Cookie 存到 `wf-cookie.txt`（换成需要办理的用户名即可）：
 
 ```bash
-curl -c wf-cookie.txt -X POST http://localhost:8080/api/auth/login \
+curl -c wf-cookie.txt -X POST http://localhost:18080/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username":"admin","password":"warm-flow-demo"}'
 ```

@@ -150,7 +150,7 @@ public abstract class WarmDaoImpl<T extends RootEntity> implements WarmDao<T> {
 
     @Override
     public int deleteByIds(Collection<? extends Serializable> ids) {
-        return getMapper().deleteByIds(ids);
+        return getMapper().deleteBatchIds(ids);
     }
 
     @Override

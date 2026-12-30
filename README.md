@@ -15,6 +15,9 @@
 
 **开发完成请务必登记使用项目列表，[登记地址](https://gitee.com/sgs98/warm-flow/issues)**
 
+> **开发者推荐 · WireGPT｜稳定型 AI API 中转站**<br>
+> 一把 API Key，就能调用 **GPT、Claude、Gemini 和多款国产大模型**。针对国内网络优化，连接稳定、延迟低，价格更友好。**[立即注册 →](https://cm-console-wiregpt.originraft.com/register?aff=E5K6LJ7ZZTD8)**
+
 ## 介绍
 
 > Warm-Flow 是国产的工作流引擎，以其简洁轻量、五脏俱全、灵活扩展性强的特点，成为了众多开发者的首选。本项目基于上游 [dromara/warm-flow](https://gitee.com/dromara/warm-flow) 二次开发，不是 Dromara 官方项目，由 Warm-Flow 社区共同维护。它不仅可以通过 **jar 包快速集成设计器**，同时原生支持**经典和仿钉钉双模式**，还具备以下显著优势：

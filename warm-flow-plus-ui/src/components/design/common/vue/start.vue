@@ -23,7 +23,7 @@
           <div class="base-settings-content">
             <slot name="form-item-task-name" :model="form" field="nodeCode">
               <el-form-item label="节点编码：">
-                <el-input v-model="form.nodeCode" :disabled="disabled"></el-input>
+                <el-input v-model="form.nodeCode" :disabled="disabled || !!form.scopeNodeCode"></el-input>
               </el-form-item>
             </slot>
             <slot name="form-item-task-name" :model="form" field="nodeName">

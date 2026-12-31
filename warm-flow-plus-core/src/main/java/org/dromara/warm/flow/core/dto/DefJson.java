@@ -126,6 +126,11 @@ public class DefJson {
     private List<NodeJson> nodeList = new ArrayList<>();
 
     /**
+     * 运行图附带的执行作用域 invocation 摘要列表（ROOT / EMBEDDED）。
+     */
+    private List<Map<String, Object>> executions;
+
+    /**
      * 流程状态对应的三原色
      */
     private List<String> chartStatusColor;
@@ -219,6 +224,7 @@ public class DefJson {
                 .setEventName(node.getEventName())
                 .setAttachedToNodeCode(node.getAttachedToNodeCode())
                 .setInterrupting(node.getInterrupting())
+                .setScopeNodeCode(node.getScopeNodeCode())
                 .setCreateBy(node.getCreateBy())
                 .setUpdateBy(node.getUpdateBy());
             nodeList.add(nodeJson);
@@ -289,6 +295,7 @@ public class DefJson {
                 .setEventName(nodeJson.getEventName())
                 .setAttachedToNodeCode(nodeJson.getAttachedToNodeCode())
                 .setInterrupting(nodeJson.getInterrupting())
+                .setScopeNodeCode(nodeJson.getScopeNodeCode())
                 .setCreateBy(nodeJson.getCreateBy())
                 .setUpdateBy(nodeJson.getUpdateBy());
             nodeList.add(node);

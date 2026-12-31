@@ -16,6 +16,7 @@
 package org.dromara.warm.flow.ui.service.impl;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.constant.FlowCons;
 import org.dromara.warm.flow.core.dto.DefJson;
 import org.dromara.warm.flow.core.dto.NodeJson;
 import org.dromara.warm.flow.core.dto.SkipJson;
@@ -23,6 +24,7 @@ import org.dromara.warm.flow.core.entity.Definition;
 import org.dromara.warm.flow.core.entity.HisTask;
 import org.dromara.warm.flow.core.enums.ActivityStatus;
 import org.dromara.warm.flow.core.enums.PublishStatus;
+import org.dromara.warm.flow.core.enums.EventType;
 import org.dromara.warm.flow.core.enums.SkipType;
 import org.dromara.warm.flow.core.utils.ExpressionUtil;
 import org.dromara.warm.flow.core.utils.ListenerUtil;
@@ -46,6 +48,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -155,10 +158,14 @@ public class DefaultFlowSimulationService implements FlowSimulationService {
         List<SimulationTrace> trace = trace(current.getInstanceId());
         result.setTrace(trace);
         result.setRoute(route(draft, trace, request.getVariables(), result.getPendingNodes()));
-        result.setLimitations(List.of(
+        List<String> limitations = new ArrayList<>(List.of(
             "草稿在回滚事务中运行，不会保存流程实例与历史任务",
             "试运行期间不触发流程监听器",
             "按当前待办办理人模拟通过，不校验宿主登录权限"));
+        if (draft.getNodeList().stream().anyMatch(this::isSimulationBoundaryEvent)) {
+            limitations.add("边界事件在试运行中不会主动触发，仅校验正常流转路径");
+        }
+        result.setLimitations(limitations);
         return result;
     }
 
@@ -315,6 +322,12 @@ public class DefaultFlowSimulationService implements FlowSimulationService {
             }
         }
 
+        Map<String, NodeJson> nodeByCode = new LinkedHashMap<>();
+        for (NodeJson node : draft.getNodeList()) {
+            if (node != null && node.getNodeCode() != null) {
+                nodeByCode.putIfAbsent(node.getNodeCode(), node);
+            }
+        }
         Map<String, List<String>> graph = new LinkedHashMap<>();
         int edges = 0;
         int starts = 0;
@@ -330,9 +343,47 @@ public class DefaultFlowSimulationService implements FlowSimulationService {
             if (notEmpty(node.getListenerPath()) || notEmpty(node.getListenerType())) {
                 throw new IllegalArgumentException("试运行不执行节点监听器: " + nodeCode);
             }
-            if (notEmpty(node.getNodeConfig()) || notEmpty(node.getEventType()) || notEmpty(node.getEventName())
-                || notEmpty(node.getAttachedToNodeCode()) || node.getInterrupting() != null) {
-                throw new IllegalArgumentException("试运行不支持节点配置或事件: " + nodeCode);
+            boolean boundaryEvent = isSimulationBoundaryEvent(node);
+            boolean embeddedContainer = false;
+            if (notEmpty(node.getNodeConfig())) {
+                Map<String, Object> configMap = null;
+                try {
+                    configMap = FlowEngine.jsonConvert.strToMap(node.getNodeConfig());
+                } catch (RuntimeException ignored) {
+                    configMap = null;
+                }
+                if (configMap != null && configMap.containsKey("callActivity")) {
+                    throw new IllegalArgumentException("外置子流程功能已移除，请删除节点 callActivity 配置: " + nodeCode);
+                }
+                if (configMap != null && configMap.containsKey("embeddedSubProcess")
+                    && configMap.keySet().stream().allMatch("embeddedSubProcess"::equals)) {
+                    embeddedContainer = true;
+                } else if (boundaryEvent && configMap != null
+                    && configMap.keySet().stream().allMatch("event"::equals)) {
+                    // 边界事件允许携带事件配置，但试运行不主动触发边界
+                } else {
+                    throw new IllegalArgumentException("试运行不支持节点配置或事件: " + nodeCode);
+                }
+            }
+            if (boundaryEvent) {
+                if (!EventType.ERROR_BOUNDARY.getValue().equals(node.getEventType())
+                    && !EventType.TIMER_BOUNDARY.getValue().equals(node.getEventType())) {
+                    throw new IllegalArgumentException("试运行仅支持错误/定时边界事件: " + nodeCode);
+                }
+                if (!Boolean.TRUE.equals(node.getInterrupting())) {
+                    throw new IllegalArgumentException("试运行边界事件必须为中断型: " + nodeCode);
+                }
+                NodeJson attached = nodeByCode.get(node.getAttachedToNodeCode());
+                if (attached == null || !isEmbeddedContainerNode(attached)
+                    || !Objects.equals(node.getScopeNodeCode(), attached.getScopeNodeCode())) {
+                    throw new IllegalArgumentException("试运行仅支持附着在内置子流程容器上的边界事件: " + nodeCode);
+                }
+                if (node.getNodeType() == null || node.getNodeType() != 1) {
+                    throw new IllegalArgumentException("边界事件必须使用中间节点: " + nodeCode);
+                }
+            }
+            if (embeddedContainer && node.getNodeType() != 1) {
+                throw new IllegalArgumentException("内置子流程容器必须是中间节点: " + nodeCode);
             }
             if ((notEmpty(node.getCooperateType()) && !"parallel".equals(node.getCooperateType()))
                 || (notEmpty(node.getNodeRatio()) && !node.getNodeRatio().matches("0|[1-9][0-9]?|100"))
@@ -359,14 +410,16 @@ public class DefaultFlowSimulationService implements FlowSimulationService {
             }
             String permission = node.getPermissionFlag();
             if (node.getNodeType() == 1 && notEmpty(permission)
-                && !permission.matches("(simulation-user|user:[A-Za-z0-9_-]{1,64})(@@user:[A-Za-z0-9_-]{1,64})*")) {
-                throw new IllegalArgumentException("试运行仅支持演示用户办理人: " + nodeCode);
+                && !isSupportedPermission(permission)) {
+                throw new IllegalArgumentException("试运行仅支持演示用户或发起人办理人: " + nodeCode);
             }
             if (node.getNodeType() != 1 && notEmpty(permission)) {
                 throw new IllegalArgumentException("非审批节点不能配置办理人: " + nodeCode);
             }
-            starts += node.getNodeType() == 0 ? 1 : 0;
-            ends += node.getNodeType() == 2 ? 1 : 0;
+            if (node.getScopeNodeCode() == null) {
+                starts += node.getNodeType() == 0 ? 1 : 0;
+                ends += node.getNodeType() == 2 ? 1 : 0;
+            }
             List<String> targets = new ArrayList<>();
             List<SkipJson> skips = node.getSkipList() == null ? List.of() : node.getSkipList();
             for (SkipJson edge : skips) {
@@ -411,23 +464,125 @@ public class DefaultFlowSimulationService implements FlowSimulationService {
         for (String code : graph.keySet()) {
             visit(code, graph, new HashSet<>(), completed);
         }
-        String startCode = draft.getNodeList().stream().filter(node -> node.getNodeType() == 0)
+        Map<String, String> scopeByCode = new LinkedHashMap<>();
+        for (NodeJson node : draft.getNodeList()) {
+            scopeByCode.put(node.getNodeCode(), node.getScopeNodeCode() == null ? "" : node.getScopeNodeCode());
+        }
+        for (Map.Entry<String, List<String>> entry : graph.entrySet()) {
+            String sourceScope = scopeByCode.getOrDefault(entry.getKey(), "");
+            for (String target : entry.getValue()) {
+                if (!sourceScope.equals(scopeByCode.getOrDefault(target, ""))) {
+                    throw new IllegalArgumentException("试运行不支持跨子流程作用域连线: " + entry.getKey() + "->" + target);
+                }
+            }
+        }
+        validateScopeReachability(draft, graph, scopeByCode, "");
+        Set<String> containers = new HashSet<>();
+        for (NodeJson node : draft.getNodeList()) {
+            if (notEmpty(node.getNodeConfig()) && node.getNodeConfig().contains("embeddedSubProcess")) {
+                containers.add(node.getNodeCode());
+            }
+        }
+        for (String container : containers) {
+            Set<String> members = new HashSet<>();
+            boolean grew = true;
+            while (grew) {
+                grew = false;
+                for (NodeJson member : draft.getNodeList()) {
+                    String scope = member.getScopeNodeCode();
+                    if (scope != null && (container.equals(scope) || members.contains(scope))
+                        && members.add(member.getNodeCode())) {
+                        grew = true;
+                    }
+                }
+            }
+            validateScopeReachability(draft, graph, scopeByCode, container);
+        }
+    }
+
+    private void validateScopeReachability(DefJson draft, Map<String, List<String>> graph,
+                                           Map<String, String> scopeByCode, String scope) {
+        Set<String> scopeNodes = new HashSet<>();
+        for (NodeJson node : draft.getNodeList()) {
+            if (scope.equals(scopeByCode.getOrDefault(node.getNodeCode(), ""))
+                && !isSimulationBoundaryEvent(node)) {
+                scopeNodes.add(node.getNodeCode());
+            }
+        }
+        String startCode = draft.getNodeList().stream()
+            .filter(node -> node.getNodeType() == 0 && scope.equals(scopeByCode.getOrDefault(node.getNodeCode(), "")))
             .map(NodeJson::getNodeCode).findFirst().orElseThrow();
-        String endCode = draft.getNodeList().stream().filter(node -> node.getNodeType() == 2)
+        String endCode = draft.getNodeList().stream()
+            .filter(node -> node.getNodeType() == 2 && scope.equals(scopeByCode.getOrDefault(node.getNodeCode(), "")))
             .map(NodeJson::getNodeCode).findFirst().orElseThrow();
         Set<String> reachable = new HashSet<>();
-        collectReachable(startCode, graph, reachable);
-        if (reachable.size() != graph.size()) {
-            throw new IllegalArgumentException("草稿包含从开始节点不可达的节点");
+        collectReachableScoped(startCode, graph, scopeByCode, scope, reachable);
+        if (reachable.size() != scopeNodes.size()) {
+            throw new IllegalArgumentException("草稿包含从开始节点不可达的节点: "
+                + (scope.isEmpty() ? "根作用域" : scope));
+        }
+        Map<String, NodeJson> nodeByCode = new LinkedHashMap<>();
+        for (NodeJson node : draft.getNodeList()) {
+            nodeByCode.put(node.getNodeCode(), node);
         }
         Map<String, List<String>> reverse = new LinkedHashMap<>();
-        graph.forEach((source, targets) -> targets.forEach(target ->
-            reverse.computeIfAbsent(target, key -> new ArrayList<>()).add(source)));
+        graph.forEach((source, targets) -> {
+            if (isSimulationBoundaryEvent(nodeByCode.get(source))) {
+                return;
+            }
+            targets.forEach(target -> reverse.computeIfAbsent(target, key -> new ArrayList<>()).add(source));
+        });
         Set<String> reachesEnd = new HashSet<>();
-        collectReachable(endCode, reverse, reachesEnd);
-        if (reachesEnd.size() != graph.size()) {
-            throw new IllegalArgumentException("草稿包含无法到达结束节点的节点");
+        collectReachableScoped(endCode, reverse, scopeByCode, scope, reachesEnd);
+        if (reachesEnd.size() != scopeNodes.size()) {
+            throw new IllegalArgumentException("草稿包含无法到达结束节点的节点: "
+                + (scope.isEmpty() ? "根作用域" : scope));
         }
+    }
+
+    private boolean isSimulationBoundaryEvent(NodeJson node) {
+        return node != null && (notEmpty(node.getEventType()) || notEmpty(node.getEventName())
+            || notEmpty(node.getAttachedToNodeCode()) || node.getInterrupting() != null);
+    }
+
+    private boolean isEmbeddedContainerNode(NodeJson node) {
+        if (node == null || !notEmpty(node.getNodeConfig())) {
+            return false;
+        }
+        try {
+            Map<String, Object> configMap = FlowEngine.jsonConvert.strToMap(node.getNodeConfig());
+            return configMap != null && configMap.containsKey("embeddedSubProcess")
+                && configMap.keySet().stream().allMatch("embeddedSubProcess"::equals);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private void collectReachableScoped(String code, Map<String, List<String>> graph,
+                                        Map<String, String> scopeByCode, String scope, Set<String> reachable) {
+        if (!reachable.add(code)) {
+            return;
+        }
+        for (String target : graph.getOrDefault(code, List.of())) {
+            if (scope.equals(scopeByCode.getOrDefault(target, ""))) {
+                collectReachableScoped(target, graph, scopeByCode, scope, reachable);
+            }
+        }
+    }
+
+    /**
+     * 试运行办理人只支持可静态模拟的标识：演示用户、{@code user:*} 用户和发起人。
+     * 发起人（{@code warmFlowInitiator}）在引擎创建待办时会替换为实例发起人（即模拟操作人）。
+     */
+    private boolean isSupportedPermission(String permission) {
+        for (String flag : permission.split(FlowCons.SPLIT_AT, -1)) {
+            if (!FlowCons.WARMFLOWINITIATOR.equals(flag)
+                && !"simulation-user".equals(flag)
+                && !flag.matches("user:[A-Za-z0-9_-]{1,64}")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void visit(String code, Map<String, List<String>> graph,

@@ -40,4 +40,6 @@ public class TestEventWait implements EventWait {
     private Integer version;
     private String payload;
     private String lastError;
+    private Long executionId;
+    private String waitKind;
 }

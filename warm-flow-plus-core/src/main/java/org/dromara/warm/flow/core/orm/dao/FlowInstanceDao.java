@@ -37,4 +37,5 @@ public interface FlowInstanceDao<T extends Instance> extends WarmDao<T> {
      * @return 流程实例集合
      */
     List<T> getByDefIds(List<Long> defIds);
+
 }

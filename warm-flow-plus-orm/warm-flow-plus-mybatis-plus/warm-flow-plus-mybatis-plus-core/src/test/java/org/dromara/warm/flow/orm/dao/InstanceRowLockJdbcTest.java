@@ -55,7 +55,7 @@ class InstanceRowLockJdbcTest {
             s.execute("insert into flow_instance(id, tenant_id, del_flag) values (1,'B','0'),(2,'A','1')");
         }
         org.dromara.warm.flow.core.invoker.FrameInvoker.setBeanFunction(type -> null);
-        org.dromara.warm.flow.core.FlowEngine.initTenantHandler(null);
+        org.dromara.warm.flow.core.FlowEngine.initTenantHandler();
         MybatisConfiguration cfg = new MybatisConfiguration();
         cfg.setEnvironment(new Environment("tenant-test", new JdbcTransactionFactory(), ds));
         var plugin = new com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor();
@@ -95,7 +95,8 @@ class InstanceRowLockJdbcTest {
             "jdbc:h2:mem:instance_row_lock;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000", "sa", "");
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE flow_instance (id bigint primary key,"
-                + " del_flag char(1) default '0', update_time timestamp)");
+                + " del_flag char(1) default '0', update_time timestamp,"
+                + " parent_instance_id bigint, parent_task_id bigint, version int)");
             statement.execute("INSERT INTO flow_instance (id, del_flag) VALUES (1, '0')");
         }
 

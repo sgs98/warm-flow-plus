@@ -129,6 +129,11 @@ public class NodeJson {
     private Boolean interrupting;
 
     /**
+     * 直接所属的内置子流程容器节点编码；根流程节点为 null。
+     */
+    private String scopeNodeCode;
+
+    /**
      * 办理状态: 0未办理 1待办理 2已办理
      */
     private Integer status;

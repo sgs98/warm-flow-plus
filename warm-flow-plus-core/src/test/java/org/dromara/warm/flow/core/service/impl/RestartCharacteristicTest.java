@@ -33,7 +33,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -352,7 +351,7 @@ class RestartCharacteristicTest {
                     ? permission.substring("user:".length()) : permission).collect(Collectors.toList());
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
         Instance instance = finished("restart-normalize", "biz-restart-normalize");
 
         FlowEngine.workflow().restart(command(instance.getId(), "apply", List.of("user:lisi")));

@@ -114,6 +114,7 @@
       <aside id="wf-design-sidebar" class="design-sidebar" v-show="!simulationVisible">
         <!-- 节点 / 边属性：未选中即卸载，下次选中重建（与原先抽屉的 destroy-on-close 等价） -->
         <PropertySetting v-if="nodeClick" ref="propertySettingRef" :node="nodeClick" :lf="lf" :disabled="disabled"
+                         :design-model="logicJson.modelValue"
                          :skipConditionShow="skipConditionShow" :nodes="nodes" :skips="skips"
                          :form-path-list="formPathList" @edit-skip="handleEditSkip"></PropertySetting>
 
@@ -150,6 +151,7 @@
         v-if="tooltipVisible"
         :position="tooltipPosition"
         :tooltipEdge="tooltipEdge"
+        :embed-depth="currentEmbedDepth"
         @option-click="handleOptionClick"
         @close-tooltip="tooltipVisible = false"
     />
@@ -184,9 +186,9 @@
 </template>
 
 <script setup name="Design">
-import LogicFlow from "@logicflow/core";
+import LogicFlow, { OverlapMode } from "@logicflow/core";
 import "@logicflow/core/lib/style/index.css";
-import {InsertNodeInPolyline, Menu, MiniMap, SelectionSelect, Snapshot} from '@logicflow/extension';
+import {DynamicGroup, InsertNodeInPolyline, Menu, MiniMap, SelectionSelect, Snapshot} from '@logicflow/extension';
 import '@logicflow/extension/lib/style/index.css'
 import { ElLoading } from 'element-plus'
 import PropertySetting from '@/components/design/common/vue/propertySetting.vue'
@@ -200,14 +202,40 @@ import {
 import { checkFlowNodes } from "@/components/design/common/js/flowCheck";
 import { getMagnetPosition, SNAP_EPSILON } from "@/components/design/common/js/snapMagnet";
 import {
-  relayoutToMimic,
+  relayoutToClassicScoped,
   clearEdgePoints,
   normalizeClassicNodes,
   resetEdgeTextPositions,
   resetHistory
 } from "@/components/design/common/js/relayout";
+import {
+  configureEmbeddedContainer,
+  findEnclosingContainer,
+  extractApprovalConfig,
+  buildNodeConfigJson,
+  APPROVAL_PROPERTY_RESET,
+  parseDefConfig,
+  containerDepth,
+  mergeDefConfig,
+  collectContainerTree,
+  removeContainerTreeFromGraph,
+  removeEmbeddedSubtree
+} from "@/components/design/common/js/subProcess.js";
+import {
+  collapsedContainerIds,
+  updateSubProcessLayout,
+  removeSubProcessLayout,
+  pruneSubProcessLayouts,
+  applyLayoutSizesToNodes,
+  readSubProcessLayouts
+} from "@/components/design/classics/js/embeddedSubProcess.js";
+import {
+  addEmbeddedSubProcessNode,
+  genUniqueNodeCode
+} from "@/components/design/mimic/js/mimic.js";
+import { installScopedDynamicGroup } from "@/components/design/classics/js/scopedDynamicGroup.js";
 import { applyLayeredLayout, computeBackEdgeRoutes, computeLayeredLayout, computeEdgeRoutes } from "@/components/design/common/js/autoLayout";
-import { updateEdges } from "@/components/design/mimic/js/mimic";
+import { renderMimicGraph, updateEdges } from "@/components/design/mimic/js/mimic";
 import { ElMessageBox } from 'element-plus';
 import StartC from "@/components/design/classics/js/start";
 import BetweenC from "@/components/design/classics/js/between";
@@ -251,6 +279,8 @@ const nodeClick = ref(null);
 const disabled = ref(false);
 const propertySettingRef = ref({});
 const logicJson = ref({});
+// 经典容器由 DynamicGroup 管理可见性与成员随动，不再维护第二份隐藏图。
+let classicGroups = null;
 const jsonString = ref('');
 const skipConditionShow = ref(true);
 const nodes = ref([]);
@@ -424,6 +454,49 @@ function toggleMiniMap() {
  */
 function applyAutoLayout() {
   if (!lf.value) return false;
+  const gd = lf.value.getGraphData();
+  if ((gd.nodes || []).some(node => hasEmbeddedConfig(node))) {
+    pushClassicUndo();
+    suppressDirty(800);
+    const full = getClassicFullGraph();
+    const nodes = cloneJson(full.nodes || []);
+    const edges = cloneJson(full.edges || []);
+    edges.forEach(edge => {
+      delete edge.pointsList;
+      delete edge.startPoint;
+      delete edge.endPoint;
+    });
+    const previousLayouts = readSubProcessLayouts(logicJson.value.defConfig);
+    const { layouts } = relayoutToClassicScoped(nodes, edges);
+    const mergedLayouts = {};
+    Object.keys(layouts).forEach(code => {
+      mergedLayouts[code] = {
+        ...(previousLayouts[code]?.collapsed ? { collapsed: true } : {}),
+        ...layouts[code]
+      };
+    });
+    logicJson.value.defConfig = mergeDefConfig(logicJson.value.defConfig, {
+      subProcessLayouts: Object.keys(mergedLayouts).length ? mergedLayouts : undefined
+    });
+
+    nodes.forEach(node => {
+      if (node?.properties && Object.prototype.hasOwnProperty.call(node.properties, '_collapsed')) {
+        delete node.properties._collapsed;
+      }
+    });
+    applyClassicLayoutsBeforeRender(nodes);
+    lf.value.render({ nodes, edges });
+    resetEdgeTextPositions(lf.value, true);
+    restoreCollapsedFromConfig();
+    refreshClassicContainerMeta();
+    syncAllNodeContextMenus();
+    classicGroups?.checkpoint();
+    fitViewAll();
+    nextTick(() => {
+      scheduleBoundaryAttachmentSync();
+    });
+    return true;
+  }
   const { nodes: nodeModels, edges: edgeModels } = lf.value.graphModel;
   // 只取布局需要的字段，避免在 LogicFlow 的 mobx 模型上挂临时属性
   const nodes = nodeModels.map(node => ({
@@ -465,6 +538,7 @@ function applyAutoLayout() {
     }
   });
   lf.value.render(graphData);
+  syncAllNodeContextMenus();
 
   // 整屏重排后自动适配视图，让整理结果完整可见
   fitViewAll();
@@ -567,7 +641,6 @@ const onViewportResize = () => {
 };
 window.addEventListener('resize', onViewportResize);
 
-
 // 画布空态引导：节点数为 0（如清空后）时中央显示引导文案
 const canvasNodeCount = ref(0);
 const canvasEmpty = computed(() => canvasNodeCount.value === 0);
@@ -610,6 +683,9 @@ function scheduleBoundaryAttachmentSync() {
   _boundaryLinkFrame = raf(() => {
     _boundaryLinkFrame = null;
     syncBoundaryAttachmentLinks();
+    if (isClassics(logicJson.value?.modelValue)) {
+      refreshClassicContainerMeta();
+    }
   });
 }
 
@@ -634,7 +710,7 @@ function syncBoundaryAttachmentLinks() {
     const attached = node.properties?.attachedToNodeCode;
     if (!attached) return;
     const host = nodes.find(item => item.id === attached || item.properties?.nodeCode === attached);
-    if (!host) return;
+    if (!host || node.visible === false || host.visible === false) return;
     const widthOf = item => Number(item.width) || Number(item.properties?.width) || 260;
     const heightOf = item => Number(item.height) || Number(item.properties?.height) || 76;
     const hostWidth = widthOf(host);
@@ -710,15 +786,390 @@ const {
   logicJson,
   definitionId,
   containerRef,
-  suppressDirty
+  suppressDirty,
+  collectFullGraphData,
+  onResult: handleSimulationResultScope
 });
+
+// ========== 仿钉钉与经典共用的全量图 ==========
+const isMimicMode = () => !isClassics(logicJson.value?.modelValue);
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value ?? null));
+}
+
+function scopeOfNode(node) {
+  return node?.properties?.scopeNodeCode || node?.scopeNodeCode || '';
+}
+
+function hasEmbeddedConfig(node) {
+  const raw = node?.properties?.nodeConfig ?? node?.nodeConfig;
+  if (!raw) return false;
+  try {
+    const parsed = typeof raw === 'object' ? raw : JSON.parse(raw);
+    return !!(parsed && parsed.embeddedSubProcess && typeof parsed.embeddedSubProcess === 'object');
+  } catch (e) {
+    return false;
+  }
+}
+
+// LogicFlow 的 getGraphData 包含 visible=false 的节点和边。
+function collectFullGraphData() {
+  return lf.value?.getGraphData() || { nodes: [], edges: [] };
+}
+
+// ========== 经典模式：DynamicGroup 作用域适配 + 纯视觉分组 ==========
+function getClassicFullGraph() {
+  return lf.value ? lf.value.getGraphData() : { nodes: [], edges: [] };
+}
+
+function refreshClassicContainerMeta() {
+  if (!lf.value || !isClassics(logicJson.value?.modelValue)) return;
+  const full = getClassicFullGraph();
+  const nodes = lf.value.getGraphData().nodes || [];
+  nodes.forEach(node => {
+    if (!hasEmbeddedConfig(node)) return;
+    if (lf.value.getNodeModelById(node.id)?.isCollapsed) return;
+    const count = collectContainerTree(full, node.id).memberCodes.length;
+    if (Number(node.properties?._memberCount) !== count) {
+      suppressDirty();
+      lf.value.setProperties(node.id, { _memberCount: count });
+    }
+  });
+}
+
+function applyClassicLayoutsBeforeRender(nodes) {
+  applyLayoutSizesToNodes(nodes, logicJson.value.defConfig);
+  (nodes || []).forEach(node => {
+    if (node?.properties && Object.prototype.hasOwnProperty.call(node.properties, '_collapsed')) {
+      delete node.properties._collapsed;
+    }
+  });
+}
+
+function restoreCollapsedFromConfig() {
+  classicGroups?.restoreCollapsed();
+}
+
+// 与普通属性、移动、连线编辑共用 LogicFlow 原生历史，不再优先弹出独立快照栈。
+function pushClassicUndo() {
+  classicGroups?.checkpoint();
+}
+
+function setClassicCollapsed(containerId, collapsed) {
+  if (!classicGroups?.toggle(containerId, collapsed)) return false;
+  refreshClassicContainerMeta();
+  markDirty();
+  nextTick(() => {
+    scheduleBoundaryAttachmentSync();
+  });
+  return true;
+}
+
+function expandClassicContainer(containerId) {
+  return setClassicCollapsed(containerId, false);
+}
+
+function toggleClassicCollapse(containerId) {
+  if (!lf.value || disabled.value || simulationVisible.value || simulationSessionActive.value || !isClassics(logicJson.value?.modelValue)) return;
+  const model = lf.value.getNodeModelById(containerId);
+  if (model?.isGroup) setClassicCollapsed(containerId, !model.isCollapsed);
+}
+
+function drawMimic(graph = collectFullGraphData(), initial = false) {
+  const collapsed = new Set(collapsedContainerIds(logicJson.value.defConfig));
+  const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  for (const node of graph.nodes.filter(hasEmbeddedConfig)) {
+    const { memberCodes } = collectContainerTree(graph, node.id);
+    node.properties._embeddedCount = memberCodes.length;
+    node.properties._embeddedNested = memberCodes.some(code => hasEmbeddedConfig(byId.get(code)));
+  }
+  renderMimicGraph(lf.value, graph, collapsed, initial);
+  const data = collectFullGraphData();
+  logicJson.value.nodes = data.nodes;
+  logicJson.value.edges = data.edges;
+  updateCanvasNodeCount();
+  nextTick(syncBoundaryAttachmentLinks);
+}
+
+function revealMimicNodes(ids) {
+  let changed = false;
+  const collapsed = new Set(collapsedContainerIds(logicJson.value.defConfig));
+  for (const id of ids) {
+    let scope = scopeOfNode(lf.value.getNodeModelById(id));
+    const seen = new Set();
+    while (scope && !seen.has(scope)) {
+      seen.add(scope);
+      if (collapsed.delete(scope)) {
+        logicJson.value.defConfig = updateSubProcessLayout(logicJson.value.defConfig, scope, { collapsed: false });
+        changed = true;
+      }
+      scope = scopeOfNode(lf.value.getNodeModelById(scope));
+    }
+  }
+  if (changed) drawMimic();
+}
+
+const currentEmbedDepth = computed(() => {
+  const scope = scopeOfNode(tooltipEdge.value?.sourceNode);
+  return scope ? containerDepth(collectFullGraphData(), scope) : 0;
+});
+
+// 一个网关操作会生成多个节点，全部继承原连线所属作用域。
+function mutateMimic(sourceId, mutate) {
+  if (disabled.value || simulationSessionActive.value) return;
+  const scope = scopeOfNode(lf.value.getNodeModelById(sourceId));
+  const existing = scope && new Set(lf.value.graphModel.nodes.map(node => node.id));
+  mutate();
+  if (scope) {
+    for (const node of lf.value.graphModel.nodes) {
+      if (!existing.has(node.id) && !scopeOfNode(node)) node.setProperties({ scopeNodeCode: scope });
+    }
+  }
+  if (lf.value.graphModel.nodes.some(hasEmbeddedConfig)) drawMimic();
+  markDirty();
+}
+
+/** 删除节点：内置容器二次确认后整树删除 + 可撤销 */
+async function handleMimicDeleteNode(id) {
+  if (!lf.value || disabled.value || simulationSessionActive.value) return;
+  const nodeModel = lf.value.getNodeModelById(id);
+  if (!nodeModel) return;
+  if (nodeModel.type === 'start' || nodeModel.type === 'end') {
+    proxy.$modal.msgWarning('开始 / 结束节点不可删除');
+    return;
+  }
+  if (hasEmbeddedConfig(nodeModel)) {
+    const label = nodeModel.text?.value || nodeModel.properties?.nodeName || id;
+    try {
+      await ElMessageBox.confirm(
+        `删除内置子流程「${label}」将同时删除其内部全部节点、嵌套子流程及附着的边界事件分支，是否继续？`,
+        '删除内置子流程',
+        { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+      );
+    } catch (e) {
+      return;
+    }
+    const tree = collectContainerTree(collectFullGraphData(), id);
+    removeNode(lf.value, nodeModel);
+    for (const code of tree.allCodes) {
+      if (lf.value.getNodeModelById(code)) lf.value.deleteNode(code);
+      logicJson.value.defConfig = removeSubProcessLayout(logicJson.value.defConfig, code);
+    }
+    drawMimic();
+    markDirty();
+    return;
+  }
+  mutateMimic(id, () => removeNode(lf.value, nodeModel));
+}
+
+/** 经典模式复制节点：禁止复制内置容器与子流程内部节点（避免产生悬空作用域副本） */
+function handleClassicCopyNode(id) {
+  const model = lf.value?.getNodeModelById(id);
+  if (!model) return;
+  if (hasEmbeddedConfig(model)) {
+    proxy.$modal.msgWarning('内置子流程容器不支持复制');
+    return;
+  }
+  if (model.properties?.scopeNodeCode) {
+    proxy.$modal.msgWarning('子流程内部节点不支持复制');
+    return;
+  }
+  lf.value.cloneNode(id);
+}
+
+async function deleteClassicNode(id) {
+  if (!lf.value) return;
+  const model = lf.value.getNodeModelById(id);
+  if (!model) return;
+  if (model.properties?.scopeNodeCode && (model.type === 'start' || model.type === 'end')) {
+    proxy.$modal.msgWarning('子流程内部开始 / 结束节点不可删除');
+    return;
+  }
+  if (hasEmbeddedConfig(model)) {
+    const label = model.text?.value || model.properties?.nodeName || id;
+    try {
+      await ElMessageBox.confirm(
+        `删除内置子流程「${label}」将同时删除其内部全部节点、嵌套子流程及附着的边界事件分支，是否继续？`,
+        '删除内置子流程',
+        { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+      );
+    } catch (e) {
+      return;
+    }
+    pushClassicUndo();
+    // 整树删除基于全量图（含折叠隐藏成员与嵌套容器），确保零遗漏
+    const full = getClassicFullGraph();
+    const removed = removeContainerTreeFromGraph(full, id);
+    let defConfig = logicJson.value.defConfig;
+    removed.removedCodes.forEach(code => {
+      defConfig = removeSubProcessLayout(defConfig, code);
+    });
+    logicJson.value.defConfig = defConfig;
+
+    suppressDirty(800);
+    lf.value.render({ nodes: cloneJson(removed.nodes), edges: cloneJson(removed.edges) });
+    resetEdgeTextPositions(lf.value);
+    classicGroups?.checkpoint();
+    refreshClassicContainerMeta();
+    syncAllNodeContextMenus();
+    updateCanvasNodeCount();
+    markDirty();
+    nextTick(() => {
+      scheduleBoundaryAttachmentSync();
+    });
+    return;
+  }
+  lf.value.deleteNode(id);
+  updateCanvasNodeCount();
+}
+
+function handleAddEmbeddedSubProcess(edge) {
+  const sourceModel = lf.value.getNodeModelById(edge?.sourceNodeId);
+  const scope = scopeOfNode(sourceModel);
+  if (scope && containerDepth(collectFullGraphData(), scope) >= 3) {
+    proxy.$modal.msgWarning('最多支持 3 层嵌套');
+    return;
+  }
+  const code = genUniqueNodeCode('embedded', collectFullGraphData().nodes);
+  const created = addEmbeddedSubProcessNode(lf.value, edge, code);
+  if (!created) return;
+  const configured = configureEmbeddedContainer(lf.value, created.id, { scopeNodeCode: scope });
+  if (!configured.ok) {
+    proxy.$modal.msgWarning(configured.message || '无法创建内置子流程');
+    return;
+  }
+}
+
+/** 把当前画布上内置子流程容器的节点信息刷新到属性面板与右键菜单 */
+async function refreshAfterEmbeddedRoleChange(id) {
+  if (!lf.value) return;
+  if (isMimicMode()) {
+    drawMimic();
+  } else {
+    syncAllNodeContextMenus();
+    classicGroups?.syncMembership();
+    refreshClassicContainerMeta();
+  }
+  propertySettingRef.value?.syncPanelGraph?.();
+  // 属性面板按节点角色渲染不同分区，角色切换后重建一次面板，避免沿用旧表单结构
+  if (nodeClick.value && nodeClick.value.id === id) {
+    nodeClick.value = null;
+    await nextTick();
+    const model = lf.value?.getNodeModelById(id);
+    if (model) showProperty(model);
+  }
+}
+
+/** 查找容器内部的默认审批节点（优先 `<容器编码>_approve`，否则取同作用域第一个审批节点） */
+function findInnerApprovalModel(containerId) {
+  const members = (collectFullGraphData().nodes || []).filter(node =>
+    scopeOfNode(node) === containerId
+    && node.type === 'between'
+    && !hasEmbeddedConfig(node)
+    && !node.properties?.eventType);
+  const preferred = members.find(node => node.id === `${containerId}_approve`) || members[0];
+  return preferred ? lf.value.getNodeModelById(preferred.id) : null;
+}
+
+function embeddedNodeLabel(model) {
+  return model?.text?.value || model?.properties?.nodeName || model?.id || '节点';
+}
+
+/**
+ * 普通审批节点 → 内置子流程容器（右键菜单显式转换）。
+ * 原审批节点的办理人 / 完成方式 / 驳回 / 表单 / 抄送等配置迁到自动生成的内部审批节点，
+ * 容器本身只保留容器结构配置（variables、listener 等继续留在容器上）。
+ */
+async function convertApprovalToEmbedded(id) {
+  if (!lf.value || disabled.value || simulationSessionActive.value || !id) return;
+  const before = lf.value.getNodeModelById(id);
+  if (!before || before.type !== 'between' || hasEmbeddedConfig(before)) return;
+  if (before.properties?.eventType) {
+    proxy.$modal.msgWarning('事件节点不能转为内置子流程');
+    return;
+  }
+  const label = embeddedNodeLabel(before);
+  try {
+    await ElMessageBox.confirm(
+      `将「${label}」转为内置子流程？将自动创建内部开始 / 审批 / 结束节点，并把当前办理人、完成方式、驳回、抄送、表单配置迁到内部审批节点。`,
+      '转为内置子流程',
+      { confirmButtonText: '转为子流程', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch (e) {
+    return;
+  }
+  if (disabled.value || simulationSessionActive.value) return;
+  const model = lf.value.getNodeModelById(id);
+  if (!model || hasEmbeddedConfig(model)) return;
+  const configured = configureEmbeddedContainer(lf.value, id, {
+    scopeNodeCode: scopeOfNode(model) || ''
+  });
+  if (!configured.ok) {
+    proxy.$modal.msgWarning(configured.message || '无法转为内置子流程');
+    return;
+  }
+  // 配置迁移：先取容器节点上的审批配置（此时 nodeConfig 已含 embeddedSubProcess，发包时会把该段留在容器）
+  const extracted = extractApprovalConfig({ ...(model.properties || {}) });
+  const inner = lf.value.getNodeModelById(configured.approveNodeCode);
+  if (inner) {
+    const innerPatch = { ...extracted.properties };
+    const innerNodeConfig = buildNodeConfigJson(inner.properties?.nodeConfig, extracted.nodeConfig);
+    if (innerNodeConfig) innerPatch.nodeConfig = innerNodeConfig;
+    if (Object.keys(innerPatch).length > 0) lf.value.setProperties(inner.id, innerPatch);
+  }
+  lf.value.setProperties(id, {
+    ...APPROVAL_PROPERTY_RESET,
+    nodeConfig: JSON.stringify(extracted.restNodeConfig)
+  });
+  await refreshAfterEmbeddedRoleChange(id);
+}
+
+/**
+ * 内置子流程容器 → 普通审批节点（右键菜单显式转换）。
+ * 先尝试把内部审批节点的审批配置迁回本节点，再整树删除内部节点 / 嵌套容器 / 附着边界事件。
+ */
+async function convertEmbeddedToApproval(id) {
+  if (!lf.value || disabled.value || simulationSessionActive.value || !id) return;
+  const before = lf.value.getNodeModelById(id);
+  if (!before || !hasEmbeddedConfig(before)) return;
+  const label = embeddedNodeLabel(before);
+  try {
+    await ElMessageBox.confirm(
+      `将「${label}」转为普通审批？将删除其内部节点、嵌套子流程及附着的边界事件；内部审批节点的办理人等配置会迁回本节点。`,
+      '转为普通审批',
+      { confirmButtonText: '转为普通审批', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch (e) {
+    return;
+  }
+  if (disabled.value || simulationSessionActive.value) return;
+  const model = lf.value.getNodeModelById(id);
+  if (!model || !hasEmbeddedConfig(model)) return;
+  const inner = findInnerApprovalModel(id);
+  const extracted = inner
+    ? extractApprovalConfig({ ...(inner.properties || {}) })
+    : { properties: {}, nodeConfig: {} };
+  const containerConfig = parseDefConfig(model.properties?.nodeConfig);
+  const restContainerConfig = { ...containerConfig };
+  delete restContainerConfig.embeddedSubProcess;
+  removeEmbeddedSubtree(lf.value, id);
+  lf.value.setProperties(id, {
+    ...extracted.properties,
+    nodeConfig: buildNodeConfigJson(restContainerConfig, extracted.nodeConfig)
+  });
+  await refreshAfterEmbeddedRoleChange(id);
+}
+
+function handleSimulationResultScope(result) {
+  if (isMimicMode() && result?.success) revealMimicNodes(result.pendingNodes || []);
+}
 
 /** 焦点是否落在可输入元素上：快捷键不应劫持正常输入 */
 function isEditableTarget(target) {
   return !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 }
 
-/** 清除画布上的校验错误标记 */
 function clearCheckErrors() {
   if (!lf.value?.getGraphData) return;
   lf.value.getGraphData().nodes.forEach(node => {
@@ -736,12 +1187,45 @@ function runFlowCheck() {
   if (!lf.value?.getGraphData) return [];
   suppressDirty();
   clearCheckErrors();
-  const errors = checkFlowNodes(lf.value.getGraphData());
-  errors.forEach(item => {
-    if (item.id) {
+  const graphData = collectFullGraphData();
+  const errors = checkFlowNodes(graphData);
+  if (isMimicMode()) {
+    const messageById = new Map();
+    errors.forEach(item => { if (item.id) messageById.set(item.id, item.message); });
+    ;(lf.value.getGraphData().nodes || []).forEach(node => {
+      if (messageById.has(node.id)) {
+        suppressDirty();
+        lf.value.setProperties(node.id, { __checkError: messageById.get(node.id) });
+      }
+    });
+    graphData.nodes.filter(hasEmbeddedConfig)
+      .forEach(container => {
+        const tree = collectContainerTree(graphData, container.id);
+        const count = tree.memberCodes.filter(code => messageById.has(code)).length;
+        if (count > 0) {
+          suppressDirty();
+          lf.value.setProperties(container.id, { __checkError: `内部含 ${count} 项待完善配置` });
+        }
+      });
+  } else {
+    const hiddenErrorIds = new Set();
+    errors.forEach(item => {
+      if (!item.id) return;
+      const model = lf.value.getNodeModelById(item.id);
+      if (!model) return;
+      suppressDirty();
       lf.value.setProperties(item.id, { __checkError: item.message });
+      if (!model.visible) hiddenErrorIds.add(item.id);
+    });
+    if (hiddenErrorIds.size) {
+      const full = getClassicFullGraph();
+      lf.value.graphModel.nodes.filter(node => node.isGroup && node.isCollapsed).forEach(container => {
+        const count = collectContainerTree(full, container.id).memberCodes.filter(id => hiddenErrorIds.has(id)).length;
+        if (count) lf.value.setProperties(container.id, { __checkError: `内部含 ${count} 项待完善配置` });
+      });
     }
-  });
+  }
+
   checkErrorList.value = errors;
   if (errors.length === 0) {
     checkDialogVisible.value = false;
@@ -771,9 +1255,38 @@ function handleEditSkip(edgeId) {
  * @param {Object} item 检查结果项
  * @param {boolean} closeDialog 是否关闭检查清单弹窗
  */
-function locateCheckError(item, closeDialog = true) {
+async function locateCheckError(item, closeDialog = true) {
   if (!item?.id || !lf.value) return;
   if (closeDialog) checkDialogVisible.value = false;
+  if (isMimicMode()) {
+    revealMimicNodes([item.id]);
+    await nextTick();
+  }
+  if (isClassics(logicJson.value?.modelValue) && lf.value.getNodeModelById(item.id)?.visible === false) {
+    // 目标节点在折叠隐藏子树内：自动展开祖先折叠容器后定位
+    const fullNodes = getClassicFullGraph().nodes;
+    const byId = new Map(fullNodes.map(node => [node.id, node]));
+    const collapsedAncestors = [];
+    let cursor = byId.get(item.id);
+    const seen = new Set();
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      const scope = cursor.properties?.scopeNodeCode;
+      if (!scope) break;
+      if (lf.value.getNodeModelById(scope)?.isCollapsed) collapsedAncestors.push(scope);
+      cursor = byId.get(scope);
+    }
+    // 由外向内依次展开（祖先先可见，后代折叠容器才能被展开）
+    collapsedAncestors.reverse().forEach(containerId => {
+      if (lf.value.getNodeModelById(containerId)?.isCollapsed) {
+        expandClassicContainer(containerId, { pushUndo: false, markDirty: false });
+      }
+    });
+    if (collapsedAncestors.length > 0) {
+      await nextTick();
+      await nextTick();
+    }
+  }
   const model = lf.value.getNodeModelById(item.id);
   if (!model) return;
   lf.value.clearSelectElements();
@@ -810,9 +1323,18 @@ function onGlobalKeydown(e) {
     const elements = lf.value.getSelectElements(true);
     if (elements && (elements.nodes.length || elements.edges.length)) {
       e.preventDefault();
+      const nodeIds = elements.nodes.map((node) => node.id);
+      const edgeIds = elements.edges.map((edge) => edge.id);
       lf.value.clearSelectElements();
-      elements.edges.forEach((edge) => lf.value.deleteEdge(edge.id));
-      elements.nodes.forEach((node) => lf.value.deleteNode(node.id));
+      (async () => {
+        for (const id of nodeIds) {
+          await handleMimicDeleteNode(id);
+        }
+        for (const id of edgeIds) {
+          if (lf.value?.getEdgeModelById(id)) lf.value.deleteEdge(id);
+        }
+
+      })();
     }
   }
 }
@@ -893,15 +1415,14 @@ async function showProperty(model) {
 }
 
 const handleOptionClick = (item) => {
-  if (item.kind === "event") {
-    addEventNode(lf.value, item.tooltipEdge, item.properties, item.label);
-  } else if (item.kind === "service") {
-    addServiceNode(lf.value, item.tooltipEdge);
-  } else if (item.kind === "gateway") {
-    addGatewayNode(lf.value, item.tooltipEdge, item.type);
-  } else {
-    addBetweenNode(lf.value, item.tooltipEdge);
-  }
+  const edge = item.tooltipEdge;
+  mutateMimic(edge.sourceNodeId, () => {
+    if (item.kind === 'embeddedSubProcess') handleAddEmbeddedSubProcess(edge);
+    else if (item.kind === 'event') addEventNode(lf.value, edge, item.properties, item.label);
+    else if (item.kind === 'service') addServiceNode(lf.value, edge);
+    else if (item.kind === 'gateway') addGatewayNode(lf.value, edge, item.type);
+    else addBetweenNode(lf.value, edge);
+  });
   tooltipVisible.value = false;
   // 移动端/平板端：新增节点后自适应画布，确保所有节点可见
   proxy.$nextTick(() => { fitViewIfMobile(); });
@@ -1026,13 +1547,15 @@ function applyLoadedDefinition(res) {
     });
 }
 
-
 // 提取初始化逻辑到单独的函数
 function initLogicFlow() {
   if (proxy.$refs.containerRef) {
     use();
     lf.value = new LogicFlow({
       container: proxy.$refs.containerRef,
+      isSilentMode: isMimicMode() && disabled.value,
+      overlapMode: isMimicMode() ? OverlapMode.STATIC : OverlapMode.DEFAULT,
+      plugins: isClassics(logicJson.value.modelValue) ? [DynamicGroup] : [],
       textEdit: false,      // 是否开启文本编辑。
       // 关闭网格量化：历史数据与导入的坐标不落在 20 的倍数上（如初始数据 end 节点 x=597），
       // 量化会让新增节点落点被强行对齐到格点。精确对齐改由下面的 node:drop 磁吸保证。
@@ -1040,6 +1563,8 @@ function initLogicFlow() {
       // LogicFlow 默认只给 1px 容差，几乎拖不出对齐线
       snaplineEpsilon: SNAP_EPSILON,
       hideAnchors: !isClassics(logicJson.value.modelValue) || disabled.value,   // 是否隐藏节点的锚点，静默模式下默认隐藏。
+      // 仅经典模式开放缩放手柄：内置子流程容器需要拖拽调整包围盒；其余经典节点模型内已置 resizable=false
+      allowResize: isClassics(logicJson.value.modelValue) && !disabled.value,
       adjustNodePosition: isClassics(logicJson.value.modelValue) && !disabled.value,   // 是否允许拖动节点。
       hoverOutline: isClassics(logicJson.value.modelValue) && !disabled.value,   // 鼠标 hover 的时候是否显示节点的外框。
       nodeSelectedOutline: isClassics(logicJson.value.modelValue) && !disabled.value,    // 节点被选中时是否显示节点的外框。
@@ -1078,9 +1603,10 @@ function initLogicFlow() {
             keys: ["delete", "backspace"],
             callback: () => {
               const elements = lf.value.getSelectElements(true);
+              const nodeIds = elements.nodes.map((node) => node.id);
               lf.value.clearSelectElements();
               elements.edges.forEach((edge) => lf.value.deleteEdge(edge.id));
-              elements.nodes.forEach((node) => lf.value.deleteNode(node.id));
+              nodeIds.forEach((id) => deleteClassicNode(id));
             },
           },
         ],
@@ -1116,6 +1642,21 @@ function initLogicFlow() {
     });
 
     register();
+    classicGroups = isClassics(logicJson.value.modelValue)
+      ? installScopedDynamicGroup(lf.value, {
+          getConfig: () => logicJson.value.defConfig,
+          setConfig: value => { logicJson.value.defConfig = value; },
+          warn: message => proxy.$modal.msgWarning(message),
+          alignDroppedNodes: ids => {
+            ids.forEach(id => {
+              const model = lf.value.getNodeModelById(id);
+              if (!model || model.isGroup || model.properties.scopeNodeCode) return;
+              const magnet = getMagnetPosition(lf.value, id);
+              if (magnet) lf.value.graphModel.moveNode2Coordinate(id, magnet.x, magnet.y);
+            });
+          }
+        })
+      : null;
     initMenu()
     initEvent();
     // 画布触摸事件桥接：LogicFlow v2 不支持原生 touch 事件，
@@ -1123,18 +1664,29 @@ function initLogicFlow() {
     initTouchEventBridge();
     if (logicJson.value) {
       if (isClassics(logicJson.value.modelValue)) {
+
         // 经典节点尺寸由注册元素决定，清掉模式转换残留的仿钉钉尺寸（否则审批卡会保持 260x76），
         // 并把仿钉钉居中文本的网关标签回正到菱形下方
         normalizeClassicNodes(logicJson.value.nodes);
+        applyClassicLayoutsBeforeRender(logicJson.value.nodes);
+        lf.value.render(logicJson.value);
+        // 标签坐标可能来自上一个布局（模式转换 / 保存回写），压在节点上时回退到连线默认位置
+        resetEdgeTextPositions(lf.value);
+        // 按 def_config.subProcessLayouts 恢复折叠态（隐藏内部子树、显示 160×88 汇总卡）
+        restoreCollapsedFromConfig();
+        refreshClassicContainerMeta();
+        syncAllNodeContextMenus();
+        // 渲染后刷新画布节点计数（空态引导依赖）
+        updateCanvasNodeCount();
+        nextTick(() => {
+          syncBoundaryAttachmentLinks();
+        });
+      } else {
+        drawMimic(cloneJson(logicJson.value), true);
+        resetHistory(lf.value);
       }
-      lf.value.render(logicJson.value);
-      // 标签坐标可能来自上一个布局（模式转换 / 保存回写），压在节点上时回退到连线默认位置
-      resetEdgeTextPositions(lf.value);
       // 打开即自适应显示全部节点（所有端）
       fitViewAll();
-      // 渲染后刷新画布节点计数（空态引导依赖）
-      updateCanvasNodeCount();
-      nextTick(syncBoundaryAttachmentLinks);
     }
     // 重新初始化画布（切换设计器模型 / 重载）后复位画布辅助状态：插件实例是新建的，
     // 框选模式必须复位（否则空白拖拽会一直让给拉框），小地图按开关恢复
@@ -1268,6 +1820,8 @@ function handleFlowNameUpdate(newName) {
 function handleModelValueUpdate() {
   // 原设计器模型
   const modeOrg = logicJson.value.modelValue;
+  // 切换前按旧模型收口全量图：getBaseInfo 会先把 logicJson.modelValue 更新为新模型，
+  const fullGraphBeforeSwitch = lf.value ? collectFullGraphData() : null;
   // 获取基础信息
   getBaseInfo();
   const modeNew = logicJson.value.modelValue;
@@ -1300,15 +1854,34 @@ function handleModelValueUpdate() {
   // 先取画布最新节点/连线（否则本次新增会被丢弃、拖过的坐标回退），
   // 丢弃旧模型折点，切仿钉钉时按上下结构重排，再按新模式注册元素重建画布
   try {
-    const graphData = lf.value.getGraphData();
+    // 统一走全量图：仿钉钉处于子画布时也绝不丢外层节点
+    const fullGraph = fullGraphBeforeSwitch || collectFullGraphData();
     logicJson.value = {
       ...logicJson.value,
-      nodes: graphData['nodes'],
-      edges: graphData['edges']
+      nodes: fullGraph.nodes,
+      edges: fullGraph.edges
     };
     clearEdgePoints(logicJson.value.edges);
-    if (!isClassics(modeNew)) {
-      relayoutToMimic(logicJson.value.nodes, logicJson.value.edges);
+    if (isClassics(modeNew)) {
+      // 自底向上把内层子图撑进父容器包围盒，再参与外层横排；保留已有折叠标记
+      const previousLayouts = readSubProcessLayouts(logicJson.value.defConfig);
+      const { layouts } = relayoutToClassicScoped(logicJson.value.nodes, logicJson.value.edges);
+      const mergedLayouts = {};
+      Object.keys(layouts).forEach(code => {
+        mergedLayouts[code] = {
+          ...(previousLayouts[code]?.collapsed ? { collapsed: true } : {}),
+          ...layouts[code]
+        };
+      });
+      Object.keys(previousLayouts).forEach(code => {
+        if (previousLayouts[code]?.collapsed && !mergedLayouts[code]) {
+          mergedLayouts[code] = { ...previousLayouts[code] };
+        }
+      });
+      logicJson.value.defConfig = mergeDefConfig(logicJson.value.defConfig, {
+        subProcessLayouts: Object.keys(mergedLayouts).length ? mergedLayouts : undefined
+      });
+
     }
   } catch (e) {
     console.error('[model-switch] 同步段失败:', e);
@@ -1320,7 +1893,7 @@ function handleModelValueUpdate() {
       initLogicFlow();
       if (lf.value) {
         // 重建后按「目标模型的节点尺寸」重算全部折点：只换 modelValue 会让旧折点脱开节点
-        updateEdges(lf.value);
+        if (!isMimicMode()) updateEdges(lf.value);
         // 连线已按新模型重建，标签坐标按新几何全部重算
         resetEdgeTextPositions(lf.value, true);
         // 切回经典：节点还带着仿钉钉的竖排坐标，按经典左 → 右重排一次（等价于点一次「一键整理」），
@@ -1329,13 +1902,14 @@ function handleModelValueUpdate() {
         // 重置回连线中段，若先整理会被覆盖，导致「节点已横排、连线标签却还是乱的」。
         if (isClassics(logicJson.value.modelValue)) {
           applyAutoLayout();
+          syncAllNodeContextMenus();
         }
         // 转换是整体重建，把转换后的状态设为新的撤销基准
         resetHistory(lf.value);
         // 整体重建后刷新节点计数（空态引导依赖）
         updateCanvasNodeCount();
-        // 模型切换是画布内容的整体变更，标记为未保存（重建不走历史栈，不会自动点亮）
-        markDirty();
+        // 模型切换是画布内容的整体变更，标记为未保存（initLogicFlow 刚执行 suppressDirty，需直接点亮）
+        dirty.value = true;
       }
     } catch (e) {
       console.error('[model-switch] 重建失败:', e);
@@ -1392,13 +1966,21 @@ async function saveJsonModel() {
   getBaseInfo();
 
   if (lf.value) {
-    let graphData = lf.value.getGraphData()
+    const graphData = collectFullGraphData()
     logicJson.value['nodes'] = graphData['nodes']
     logicJson.value['edges'] = graphData['edges']
   }
   logicJson.value['id'] = definitionId.value
 
-  let jsonString = logicFlowJsonToWarmFlow(logicJson.value);
+  let jsonString;
+  try {
+    jsonString = logicFlowJsonToWarmFlow(logicJson.value);
+  } catch (err) {
+    console.error('[wf-designer] 保存数据序列化失败:', err);
+    loadingInstance.close();
+    proxy.$modal?.msgError?.('保存失败：' + (err?.message || '数据转换异常'));
+    return;
+  }
   // 嵌入模式下定义元数据由宿主管理，只有画布内切换过模型时才以最小载荷回写 model_value
   const writeModelValue = onlyDesignShow.value && modelValueDirty.value && !!logicJson.value['id'];
   if (writeModelValue) {
@@ -1418,6 +2000,9 @@ async function saveJsonModel() {
             close()
         }, 500)
     }
+  }).catch(error => {
+    const message = error?.response?.data?.message || error?.message || '网络异常';
+    proxy.$modal?.msgError?.('保存失败：' + message);
   }).finally(() => {
     nextTick(() => {
       loadingInstance.close();
@@ -1644,6 +2229,41 @@ function setupPointerEventCapture(el) {
   }
 }
 
+// 经典模式节点右键菜单的基础项（删除 / 编辑文本 / 复制）；中间节点在此之上追加角色转换项
+let classicNodeMenuItems = []
+
+/** 经典模式中间节点的角色转换菜单项：容器可转回普通审批，普通节点可转为内置子流程 */
+function nodeConversionMenuItems(model) {
+  if (!isClassics(logicJson.value?.modelValue)) return []
+  if (!model || model.type !== 'between') return []
+  if (hasEmbeddedConfig(model)) {
+    return [{
+      text: '转为普通审批',
+      callback: (node) => { convertEmbeddedToApproval(node?.id || model.id); },
+    }]
+  }
+  if (model.properties?.eventType) return []
+  return [{
+    text: '转为内置子流程',
+    callback: (node) => { convertApprovalToEmbedded(node?.id || model.id); },
+  }]
+}
+
+/**
+ * 给节点模型挂上专属右键菜单：LogicFlow Menu 扩展优先读取 model.menu，
+ * 用它可以按节点当前角色（普通审批 / 内置容器 / 事件）显示不同的转换项。
+ */
+function syncNodeContextMenu(model) {
+  if (!isClassics(logicJson.value?.modelValue)) return
+  if (!model || model.type !== 'between') return
+  model.menu = [...classicNodeMenuItems, ...nodeConversionMenuItems(model)]
+}
+
+function syncAllNodeContextMenus() {
+  if (!lf.value?.graphModel?.nodes) return
+  lf.value.graphModel.nodes.forEach(syncNodeContextMenu)
+}
+
 /**
  * 初始化菜单
  */
@@ -1656,14 +2276,44 @@ function initMenu() {
     { text: '设为通过线', callback: (edge) => setEdgeSkipType(edge, 'PASS') },
   ];
   if (isClassics(logicJson.value.modelValue)) {
-    lf.value.addMenuConfig({ edgeMenu: edgeTypeMenu });
+    classicNodeMenuItems = [
+      { text: '删除', callback: (node) => { deleteClassicNode(node.id); } },
+      { text: '编辑文本', callback: (node) => { lf.value.graphModel.editText(node.id); } },
+      { text: '复制', callback: (node) => { handleClassicCopyNode(node.id); } },
+    ];
+    const classicEdgeMenu = [
+      { text: '删除', callback: (edge) => { lf.value.deleteEdge(edge.id); } },
+      { text: '编辑文本', callback: (edge) => { lf.value.graphModel.editText(edge.id); } },
+      ...edgeTypeMenu,
+    ];
+    const classicSelectionMenu = [
+      {
+        text: '删除',
+        callback: (elements) => {
+          const nodes = elements?.nodes || [];
+          const edges = elements?.edges || [];
+          lf.value.clearSelectElements();
+          edges.forEach((edge) => {
+            if (lf.value.getEdgeModelById(edge.id)) lf.value.deleteEdge(edge.id);
+          });
+          nodes.forEach((node) => deleteClassicNode(node.id));
+        },
+      },
+    ];
+    lf.value.extension.menu.setMenuConfig({
+      nodeMenu: classicNodeMenuItems,
+      edgeMenu: classicEdgeMenu,
+      selectionMenu: classicSelectionMenu,
+    });
   } else {
+    classicNodeMenuItems = [];
     // 为菜单追加选项（必须在 lf.render() 之前设置）
     lf.value.extension.menu.setMenuConfig({
       nodeMenu: [],
       edgeMenu: edgeTypeMenu,
     });
   }
+  syncAllNodeContextMenus();
 }
 
 /**
@@ -1725,12 +2375,32 @@ function use() {
   LogicFlow.use(SelectionSelect);
   LogicFlow.use(MiniMap);
 }
+/**
+ * 经典模式节点属性变化：
+ * - 内置容器失去 embeddedSubProcess 配置（转为普通节点 / 事件节点）时清理折叠隐藏子树与布局记录
+ * - 容器获得 / 更新配置时刷新成员计数
+ */
+function handleClassicNodePropertiesChange(args) {
+  if (!lf.value || !isClassics(logicJson.value?.modelValue)) return;
+  const id = args?.id || args?.data?.id;
+  if (!id) return;
+  const model = lf.value.getNodeModelById(id);
+  if (!model) return;
+  if (!hasEmbeddedConfig(model)) {
+    const validContainerCodes = collectFullGraphData().nodes.filter(hasEmbeddedConfig).map(node => node.id);
+    logicJson.value.defConfig = pruneSubProcessLayouts(logicJson.value.defConfig, validContainerCodes);
+  }
+  classicGroups?.syncMembership();
+  refreshClassicContainerMeta();
+}
+
 function initEvent() {
   const { eventCenter } = lf.value.graphModel
 
   // 历史栈变化：统一驱动「未保存」标记与撤销 / 重做按钮可用性。
   // 画布上的一切编辑（增删节点、连线、改属性）都会进历史栈，不必在各处逐一埋 dirty。
   eventCenter.on('history:change', (args) => {
+    if (disabled.value) return
     canUndo.value = !!args?.data?.undoAble
     canRedo.value = !!args?.data?.redoAble
     markDirty()
@@ -1750,7 +2420,7 @@ function initEvent() {
     eventCenter.on('node:click', (args) => {
       if (handleSimulationNodeClick(args.data.id)) return;
       if (isGateWay(args.data.type)) {
-        gatewayAddNode(lf.value, args.data);
+        mutateMimic(args.data.id, () => gatewayAddNode(lf.value, args.data));
       }
     })
 
@@ -1776,7 +2446,7 @@ function initEvent() {
 
     // 鼠标进入边
     eventCenter.on('show:EdgeTooltip', (args) => {
-      if (simulationSessionActive.value) return;
+      if (disabled.value || simulationSessionActive.value) return;
       tooltipVisible.value = true;
       tooltipPosition.value = { x: args.e.clientX, y: args.e.clientY };
       tooltipEdge.value = lf.value.getEdgeModelById(args.id)
@@ -1785,25 +2455,19 @@ function initEvent() {
     eventCenter.on('hide:EdgeTooltip', () => {
       tooltipVisible.value = false;
     });
-    // 删除节点事件
+    // 删除节点事件：内置容器整树删除（二次确认、可撤销）
     eventCenter.on('delete:node', (args) => {
-      const nodeModel = lf.value.getNodeModelById(args.id)
-      removeNode(lf.value, nodeModel)
+      handleMimicDeleteNode(args.id)
     })
   } else {
     // 拖动结束后 LogicFlow 还会补发一次 node:click，会顺手把右侧属性面板切过去。
     // 用时间窗口而不是布尔标记：拖到画布外没补发 click 时，不会把下一次正常单击也吞掉。
     let lastDragEndAt = 0
 
-    // 拖拽结束磁吸：LogicFlow 的对齐线只画线、不改坐标，松手时自己把节点精确吸到对齐线上。
-    // 用 node:drop 而不是 node:mouseup —— 后者普通单击也会触发，会把节点无故挪动几像素。
-    eventCenter.on('node:drop', (args) => {
-      lastDragEndAt = Date.now()
-      const magnet = getMagnetPosition(lf.value, args.data.id)
-      if (magnet) {
-        lf.value.graphModel.moveNode2Coordinate(args.data.id, magnet.x, magnet.y)
-      }
-    })
+    // 跨 scope 校验与磁吸由同一个适配事务完成；页面只防止拖放后的补发单击。
+    eventCenter.on('node:drop', () => {
+      lastDragEndAt = Date.now();
+    });
 
     // 中间节点单击事件
     eventCenter.on('node:click', (args) => {
@@ -1827,7 +2491,47 @@ function initEvent() {
     })
   }
 
+  // 内置子流程折叠 / 展开切换（经典模式 SVG 按钮与节点事件）
+  eventCenter.on('embedded:toggle-collapse', (args) => {
+    const id = args?.id || args?.data?.id
+    if (!isMimicMode()) return toggleClassicCollapse(id)
+    if (simulationSessionActive.value || !id) return
+    if (disabled.value) {
+      // 预览只切换本地视图，不修改定义配置。
+      const graph = collectFullGraphData()
+      const folded = new Set(graph.nodes.filter(n => n.properties?._collapsed).map(n => n.id))
+      if (!folded.delete(id)) folded.add(id)
+      renderMimicGraph(lf.value, graph, folded)
+      nextTick(syncBoundaryAttachmentLinks)
+      return
+    }
+    const collapsed = !readSubProcessLayouts(logicJson.value.defConfig)[id]?.collapsed
+    logicJson.value.defConfig = updateSubProcessLayout(logicJson.value.defConfig, id, { collapsed })
+    drawMimic()
+    dirty.value = true
+  })
+
+  // 属性变化：容器失去 / 获得子流程配置时同步折叠隐藏快照与布局记录
+  eventCenter.on('node:properties-change', (args) => {
+    if (isClassics(logicJson.value?.modelValue)) {
+      handleClassicNodePropertiesChange(args)
+      return
+    }
+    if (!args.keys?.includes('nodeConfig')) return
+    const before = hasEmbeddedConfig({ properties: args.preProperties })
+    const after = hasEmbeddedConfig(lf.value.getNodeModelById(args.id))
+    if (before === after) return
+    if (!after) {
+      const validContainerCodes = collectFullGraphData().nodes.filter(hasEmbeddedConfig).map(node => node.id)
+      logicJson.value.defConfig = pruneSubProcessLayouts(logicJson.value.defConfig, validContainerCodes)
+    }
+    nextTick(() => { if (lf.value && isMimicMode()) drawMimic() })
+  })
+
   eventCenter.on('edge:add', (args) => {
+    const edgeModel = lf.value.getEdgeModelById(args.data.id);
+    if (isMimicMode() && edgeModel?.properties?.skipType) return;
+    if (edgeModel?.virtual || lf.value.graphModel._wfCreatingVirtualEdge) return;
     let graphData = lf.value.getGraphData()
     const previousNodes = getPreviousNodes(graphData['nodes'], graphData['edges'], args.data.sourceNodeId);
     lf.value.changeEdgeType(args.data.id, 'skip')
@@ -1837,8 +2541,56 @@ function initEvent() {
     })
   })
 
+  // 内置子流程拖入（左侧拖拽面板 / 连线插入）：统一工厂完成配置、作用域判定与内部节点生成
+  eventCenter.on('node:add,node:dnd-add', (args) => {
+    const data = args?.data || args
+    const properties = data?.properties || {}
+    if (!properties._embeddedPending) return
+    const id = data?.id
+    const model = id ? lf.value.getNodeModelById(id) : null
+    if (!model) return
+    suppressDirty()
+    // 作用域：经典模式由 DynamicGroup 适配器按落点写入；仿钉钉模式按几何包围盒补判
+    let scopeNodeCode = scopeOfNode(model)
+    if (!scopeNodeCode) {
+      const enclosing = findEnclosingContainer(collectFullGraphData().nodes, { x: model.x, y: model.y }, id)
+      scopeNodeCode = enclosing?.id || ''
+    }
+    if (scopeNodeCode && new Set(collapsedContainerIds(logicJson.value.defConfig)).has(scopeNodeCode)) {
+      lf.value.deleteNode(id)
+      proxy.$modal.msgWarning('折叠的内置子流程不能新增节点，请先展开')
+      return
+    }
+    const created = configureEmbeddedContainer(lf.value, id, { scopeNodeCode })
+    if (!created.ok) {
+      lf.value.deleteNode(id)
+      proxy.$modal.msgWarning(created.message || '无法创建内置子流程')
+      return
+    }
+    lf.value.setProperties(id, { _embeddedPending: false })
+    if (isMimicMode()) {
+      drawMimic()
+    } else {
+      classicGroups?.syncMembership()
+      refreshClassicContainerMeta()
+    }
+  })
+
+  // 新增 / 属性变化时同步节点专属右键菜单（角色转换项随节点类型变化）
+  eventCenter.on('node:add,node:dnd-add', (args) => {
+    const data = args?.data || args
+    const model = data?.id ? lf.value?.getNodeModelById(data.id) : null
+    if (model) syncNodeContextMenu(model)
+  })
+  eventCenter.on('node:properties-change', (args) => {
+    const id = args?.id || args?.data?.id
+    const model = id ? lf.value?.getNodeModelById?.(id) : null
+    if (model) syncNodeContextMenu(model)
+  })
+
   // 画布空态引导：跟随节点增删刷新节点计数
-  eventCenter.on('node:add,node:delete,node:deleted', () => {
+  eventCenter.on('node:add,node:dnd-add,node:delete,node:deleted', () => {
+    refreshClassicContainerMeta()
     updateCanvasNodeCount()
   })
 
@@ -1893,6 +2645,20 @@ const undoOrRedo = async (undo) => {
   }else{
     lf.value.redo(undo)
   }
+  if (isMimicMode()) {
+    const graph = collectFullGraphData();
+    for (const node of graph.nodes.filter(hasEmbeddedConfig)) {
+      logicJson.value.defConfig = updateSubProcessLayout(logicJson.value.defConfig, node.id, { collapsed: !!node.properties._collapsed });
+    }
+    if (graph.nodes.some(hasEmbeddedConfig)) drawMimic(graph);
+  }
+  if (isClassics(logicJson.value?.modelValue)) {
+    refreshClassicContainerMeta();
+    syncAllNodeContextMenus();
+    nextTick(() => {
+      syncBoundaryAttachmentLinks();
+    });
+  }
   // 撤销/重做可能删掉节点，刷新空态引导
   nextTick(() => updateCanvasNodeCount());
 };
@@ -1910,12 +2676,16 @@ const clear = async () => {
     }
     if (isClassics(logicJson.value.modelValue)) {
         lf.value.clearData()
+
+        logicJson.value.defConfig = mergeDefConfig(logicJson.value.defConfig, {
+            subProcessLayouts: undefined
+        })
     } else {
         logicJson.value = {
             ...logicJson.value,
             ...initMimicData
         };
-        lf.value.render(logicJson.value);
+        drawMimic(cloneJson(logicJson.value));
     }
     markDirty();
     // 清空 / 重置后刷新节点计数（空态引导依赖）
@@ -1936,7 +2706,7 @@ async function downJson() {
   try {
     getBaseInfo();
     if (lf.value) {
-      let graphData = lf.value.getGraphData()
+      const graphData = collectFullGraphData()
       logicJson.value['nodes'] = graphData['nodes']
       logicJson.value['edges'] = graphData['edges']
     }
@@ -1963,7 +2733,6 @@ async function downJson() {
 </script>
 
 <style>
-
 
 /* 常驻右侧栏：--wf-panel-w 是侧栏宽度；--wf-canvas-inset 是画布需要让开的宽度
    （宽屏两者相等；窄屏侧栏改为覆盖层，画布不再让位，inset 归零）
@@ -2047,7 +2816,6 @@ async function downJson() {
   visibility: hidden;
   pointer-events: none;
 }
-
 
 html.dark .design-sidebar {
   background: var(--wf-bg-color, #141414);
@@ -2190,7 +2958,6 @@ html.dark .sidebar-handle:focus-visible {
   background: rgba(64, 158, 255, 0.16);
   border-color: var(--wf-primary, #409eff);
 }
-
 
 /* 不支持 dvh 的老浏览器：根容器回退到 100vh（行内 100dvh 会被忽略） */
 @supports not (height: 100dvh) {
@@ -2743,4 +3510,5 @@ html.dark .container .lf-mini-map .lf-graph {
     min-height: 220px;
   }
 }
+
 </style>

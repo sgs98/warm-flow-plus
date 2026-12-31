@@ -186,7 +186,7 @@ class CopyCharacteristicTest {
                         .collect(Collectors.toList());
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
 
         Instance instance = startWithCopy("cp7", "{\"copy\":{\"handlers\":[\"user:lisi\",\"wangwu\"]}}");
         TestFlows.currentTask(instance.getId());
@@ -214,7 +214,7 @@ class CopyCharacteristicTest {
                 return handlers.contains("lisi") ? List.of("lisi") : List.of();
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
 
         Instance instance = startWithCopy("cp8", "{\"copy\":{\"handlers\":[\"lisi\",\"dept:audit\"]}}");
         TestFlows.currentTask(instance.getId());
@@ -241,7 +241,7 @@ class CopyCharacteristicTest {
                 return List.of();
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
 
         TestFlows.serialFlow("cp9");
         Instance instance = FlowEngine.insService().start("biz-cp9", "cp9", TestFlows.context(TestFlows.HANDLER));

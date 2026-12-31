@@ -4,7 +4,8 @@
             <div v-for="section in optionSections" :key="section.label" class="tooltip-section">
                 <div class="tooltip-section-title">{{ section.label }}</div>
                 <div class="tooltip-grid">
-                    <div v-for="item in section.items" :key="item.key" @click="handleClick(item)" class="tooltip-item">
+                    <div v-for="item in section.items" :key="item.key" @click="handleClick(item)" class="tooltip-item"
+                         :class="{ 'is-disabled': item.disabled }" :title="item.title || item.label">
                         <span class="tooltip-icon" :style="iconStyle(item)" v-html="item.svg"></span>
                         <span>{{ item.label }}</span>
                     </div>
@@ -23,6 +24,11 @@ const { isDark, themeColors } = useDark();
 const props = defineProps({
   position: Object,
   tooltipEdge: Object,
+  // 当前作用域已嵌套的内置子流程层数（根流程为 0，最多 3 层）
+  embedDepth: {
+    type: Number,
+    default: 0,
+  },
 });
 
 // 节点类型语义色：与钉钉风格一致，插入菜单里一眼区分节点类型；
@@ -39,8 +45,14 @@ const EVENT_MESSAGE = eventSvg('<rect x="3.6" y="6" width="16.8" height="12" rx=
 const EVENT_ERROR = eventSvg('<circle cx="12" cy="12" r="8"/><path d="M9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4"/>');
 const EVENT_BOUNDARY = eventSvg('<circle cx="12" cy="12" r="8.4" stroke-dasharray="2.6 2"/><path d="M12.9 7.4l-3.1 4.8h2.5l-1 4.4 3.2-4.9h-2.5z" fill="currentColor" stroke="none"/>');
 
-// 插入菜单按「节点 / 网关 / 事件」同层分组：一次点击即插入，不引入悬停嵌套（本浮层跟随光标且离开连线即关闭）
-const optionSections = [
+// 子流程语义色：靛蓝，与画布内置子流程卡片一致
+const SUBPROCESS_COLOR = '#6366f1';
+const subProcessSvg = (inner) =>
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+const EMBEDDED_ICON = subProcessSvg('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><rect x="7" y="8.5" width="10" height="7" rx="1.5" stroke-dasharray="2 2"/><path d="M12 10.5v3M10.5 12h3"/>');
+
+// 插入菜单按「节点 / 网关 / 事件 / 子流程」同层分组：一次点击即插入，不引入悬停嵌套（本浮层跟随光标且离开连线即关闭）
+const optionSections = computed(() => [
   {
     label: '节点',
     items: [
@@ -95,7 +107,17 @@ const optionSections = [
       },
     ],
   },
-];
+  {
+    label: '子流程',
+    items: [
+      {
+        key: 'embeddedSubProcess', kind: 'embeddedSubProcess', label: '内置子流程', color: SUBPROCESS_COLOR, svg: EMBEDDED_ICON,
+        disabled: props.embedDepth >= 3,
+        title: props.embedDepth >= 3 ? '最多支持 3 层嵌套' : '在当前画布插入内置子流程',
+      },
+    ],
+  },
+]);
 
 const emit = defineEmits(['option-click', 'close-tooltip']);
 
@@ -135,8 +157,8 @@ function handleTooltipLeave() {
 }
 
 const handleClick = (item) => {
-  item['tooltipEdge'] = props.tooltipEdge;
-  emit('option-click', item);
+  if (item.disabled) return;
+  emit('option-click', { ...item, tooltipEdge: props.tooltipEdge });
 };
 
 </script>

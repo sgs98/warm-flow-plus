@@ -28,6 +28,8 @@ import org.dromara.warm.flow.core.enums.NodeType;
 import org.dromara.warm.flow.core.enums.SkipType;
 import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.service.event.EventConfig;
+import org.dromara.warm.flow.core.service.subprocess.EmbeddedSubProcessConfig;
+import org.dromara.warm.flow.core.service.subprocess.ScopeTopologyValidator;
 import org.dromara.warm.flow.core.service.task.RejectConfig;
 import org.dromara.warm.flow.core.service.task.ServiceTaskConfig;
 import org.dromara.warm.flow.core.timer.TimerContext;
@@ -108,6 +110,24 @@ public class FlowConfigUtil {
         for (Node item : allNodes) {
             nodeMap.put(item.getNodeCode(), item);
         }
+        // 已移除外置子流程：禁止遗留 callActivity 节点配置静默按普通审批节点运行
+        for (Node node : allNodes) {
+            String nodeConfig = node.getNodeConfig();
+            if (StringUtils.isNotEmpty(nodeConfig) && FlowEngine.jsonConvert != null) {
+                try {
+                    Map<String, Object> configMap = FlowEngine.jsonConvert.strToMap(nodeConfig);
+                    if (configMap != null && configMap.containsKey("callActivity")) {
+                        throw new FlowException("[" + node.getNodeCode() + "]外置子流程功能已移除，请删除 callActivity 配置");
+                    }
+                } catch (FlowException e) {
+                    throw e;
+                } catch (RuntimeException ignored) {
+                    // 非 JSON 配置交由后端既有校验处理
+                }
+            }
+        }
+        // 内置子流程作用域边界、唯一内部 START/END、容器配置互斥与网关 SCC 回环校验
+        ScopeTopologyValidator.validate(combine);
         Set<String> branchNodes = null;
         for (Node source : allNodes) {
             try {
@@ -163,6 +183,11 @@ public class FlowConfigUtil {
         Map<String, Node> nodes = StreamUtils.toMap(combine.getAllNodes(), Node::getNodeCode, node -> node);
         AssertUtil.isTrue(Objects.equals(sourceCode, targetCode), prefix + "必须返回之前的人工节点");
         Node sourceNode = nodes.get(sourceCode);
+        Node rejectTargetNode = nodes.get(targetCode);
+        if (sourceNode != null && rejectTargetNode != null
+            && !Objects.equals(sourceNode.getScopeNodeCode(), rejectTargetNode.getScopeNodeCode())) {
+            throw new FlowException(prefix + "不支持跨越子流程作用域");
+        }
         AssertUtil.isTrue(sourceNode == null || !NodeType.isBetween(sourceNode.getNodeType())
             || StringUtils.isNotEmpty(sourceNode.getEventType()), prefix + "驳回发起节点必须是普通人工节点");
         if (branchNodes.contains(sourceCode)) {
@@ -203,8 +228,8 @@ public class FlowConfigUtil {
             // 服务任务与事件节点仍然禁止（跳过会丢失副作用或等待语义）。
             AssertUtil.isTrue(!NodeType.isGateWaySerial(node.getNodeType())
                     && (NodeType.isService(node.getNodeType()) || NodeType.isGateWay(node.getNodeType())
-                    || StringUtils.isNotEmpty(node.getEventType())),
-                prefix + "返回区间不支持并行/包容网关、服务任务或事件节点");
+                    || StringUtils.isNotEmpty(node.getEventType()) || isSubProcessNode(node)),
+                prefix + "返回区间不支持并行/包容网关、服务任务、事件节点或子流程容器节点");
             if (sourceCode.equals(code)) {
                 break;
             }
@@ -249,7 +274,8 @@ public class FlowConfigUtil {
             if (!interval.add(code)) continue;
             Node node = nodes.get(code);
             AssertUtil.isTrue(node == null || NodeType.isService(node.getNodeType())
-                || StringUtils.isNotEmpty(node.getEventType()), prefix + "返回区间不支持服务任务或事件节点");
+                || StringUtils.isNotEmpty(node.getEventType()) || isSubProcessNode(node),
+                prefix + "返回区间不支持服务任务、事件节点或子流程容器节点");
             if (sourceCode.equals(code)) {
                 reachedSource = true;
                 continue;
@@ -842,8 +868,18 @@ public class FlowConfigUtil {
         }
     }
 
+    /**
+     * 判断节点是否为内置子流程容器节点。
+     *
+     * @param node 节点
+     * @return 是否子流程容器节点
+     */
+    public static boolean isSubProcessNode(Node node) {
+        return EmbeddedSubProcessConfig.isDeclared(node);
+    }
+
     public static int checkStartAndSame(Node node, int startNum, String flowName, Set<String> nodeCodeSet) {
-        if (NodeType.isStart(node.getNodeType())) {
+        if (NodeType.isStart(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode())) {
             startNum++;
             AssertUtil.isTrue(startNum > 1, "[" + flowName + "]" + ExceptionCons.MUL_START_NODE);
         }

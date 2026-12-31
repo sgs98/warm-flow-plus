@@ -65,6 +65,7 @@ public interface EventWaitService extends IWarmService<EventWait> {
             return Collections.emptyList();
         }
         return list(FlowEngine.newEventWait().setInstanceId(instanceId)).stream()
+            .filter(wait -> wait.getWaitKind() == null || EventCons.WAIT_KIND_EVENT.equals(wait.getWaitKind()))
             .filter(wait -> EventCons.STATUS_WAITING.equals(wait.getStatus())
                 || EventCons.STATUS_RETRY.equals(wait.getStatus())
                 || EventCons.STATUS_RUNNING.equals(wait.getStatus()))
@@ -149,6 +150,20 @@ public interface EventWaitService extends IWarmService<EventWait> {
      * @return 最佳匹配的等待记录；无匹配返回 {@code null}
      */
     EventWait matchErrorWait(Long instanceId, Long attachedTaskId, String errorCode);
+
+    /**
+     * 匹配错误等待记录，并支持按执行作用域 ID 定向匹配；未指定 executionId 时，
+     * 同一实例存在多个活跃子流程作用域等待同一错误事件将抛出歧义异常。
+     *
+     * @param instanceId     流程实例 ID
+     * @param attachedTaskId 待办任务 ID（任务级边界匹配时传入，实例级匹配传 {@code null}）
+     * @param errorCode      错误码
+     * @param executionId    可选执行作用域 ID
+     * @return 最佳匹配的等待记录；无匹配返回 {@code null}
+     */
+    default EventWait matchErrorWait(Long instanceId, Long attachedTaskId, String errorCode, Long executionId) {
+        return matchErrorWait(instanceId, attachedTaskId, errorCode);
+    }
 
     /**
      * 触发已匹配的错误等待记录：条件更新抢占（已是 {@code RUNNING / CANCELLED / DEAD}

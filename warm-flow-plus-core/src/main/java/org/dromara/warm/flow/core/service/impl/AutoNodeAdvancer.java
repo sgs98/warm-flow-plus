@@ -109,6 +109,7 @@ final class AutoNodeAdvancer {
             EventArrivalDispatcher.validateBoundaries(execution, arrivalPlan.tasks());
             List<Task> afterTasks = arrivalPlan.tasks();
             EventArrivalDispatcher.commit(arrivalPlan);
+            EventArrivalDispatcher.discardTasksInInactiveScopes(afterTasks, afterNodes);
             ExpressionUtil.evalVariable(afterTasks, variables, null, false);
             assignSuccessors(execution, temp, serviceNode, afterNodes, afterTasks);
             List<User> users = FlowEngine.userService().taskAddUsers(afterTasks);
@@ -125,6 +126,7 @@ final class AutoNodeAdvancer {
 
             // 6) 删除临时待办及其办理人
             removeTempTask(temp);
+            execution.refreshPositionAfterJoin(temp.getNodeCode(), afterTasks);
 
             // 7) 后继统一分派（人工正式待办 / 服务临时待办 / 捕获事件等待）并落库
             FlowEngine.taskService().setInsFinishInfo(execution.instance, afterTasks, variables);
@@ -135,6 +137,7 @@ final class AutoNodeAdvancer {
             }
             FlowEngine.insService().updateById(execution.instance);
             FlowEngine.userService().saveBatch(users);
+            EmbeddedSubProcessPropagator.firePendingContainerStarts(execution);
 
             // 8) finish 监听器 + 后继 create 监听器：与人工节点收尾（endCreateListener）语义一致
             ListenerUtil.endCreateListener(execution.contextListener(temp, serviceNode, afterNodes, afterTasks));

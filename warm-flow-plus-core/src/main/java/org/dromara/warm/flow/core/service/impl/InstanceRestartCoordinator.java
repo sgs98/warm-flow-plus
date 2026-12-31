@@ -1,6 +1,7 @@
 package org.dromara.warm.flow.core.service.impl;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
 import org.dromara.warm.flow.core.constant.ExceptionCons;
 import org.dromara.warm.flow.core.dto.DefJson;
 import org.dromara.warm.flow.core.dto.NodeJson;
@@ -74,6 +75,9 @@ public final class InstanceRestartCoordinator {
                     || snapshot.getNodeList().stream().noneMatch(node -> targetNodeCode.equals(node.getNodeCode()))
                 , "重启目标不在流程实例定义快照中");
         }
+        AssertUtil.isTrue(StringUtils.isNotEmpty(targetNode.getScopeNodeCode())
+            || org.dromara.warm.flow.core.utils.FlowConfigUtil.isSubProcessNode(targetNode),
+            "重启目标不支持子流程节点或子流程内部节点");
         AssertUtil.isFalse(NodeType.isBetween(targetNode.getNodeType())
             && StringUtils.isEmpty(targetNode.getEventType()), "重启目标必须是普通人工审批节点");
         AssertUtil.isTrue(CooperateType.isGroup(targetNode.getCooperateType()), "重启目标不支持组签节点");
@@ -81,9 +85,18 @@ public final class InstanceRestartCoordinator {
         List<String> restartHandlers = normalizeHandlers(handlers);
         AssertUtil.isTrue(CollUtil.isEmpty(restartHandlers), "重启审批人不能为空");
 
+        ExecutionScope newRoot = null;
+        boolean existingScopes = FlowEngine.executionScopeService() != null
+            && CollUtil.isNotEmpty(FlowEngine.executionScopeService().listByInstanceId(instanceId));
+        if (FlowCapabilityRegistry.isSubProcessReady() || existingScopes) {
+            newRoot = new ExecutionScopeCoordinator().createRoot(instanceId, instance.getTenantId(), new Date());
+        }
         RejectReturnRuntime.clear(instance);
         Task task = FlowEngine.taskService().addTask(targetNode, instance, definition, context
             , SkipType.PASS.getKey());
+        if (newRoot != null) {
+            task.setExecutionId(newRoot.getId());
+        }
         task.setPermissionList(restartHandlers)
             .setCreateBy(context.getHandler())
             .setUpdateBy(context.getHandler());
@@ -92,8 +105,10 @@ public final class InstanceRestartCoordinator {
         Map<String, Object> variables = new HashMap<>(instance.getVariableMap());
         context.setVariables(variables);
         NodeDefaults.apply(context.getVariables(), targetNode);
+        Long listenerExecutionId = newRoot == null ? null : newRoot.getId();
         ListenerVariable assignment = new ListenerVariable(definition, instance, targetNode
-            , context.getVariables(), task, targetNodes, tasks).setContext(context);
+            , context.getVariables(), task, targetNodes, tasks).setContext(context)
+            .setExecutionId(listenerExecutionId).setAttempt(1);
         ListenerUtil.executeAssignment(assignment);
         List<User> users = FlowEngine.userService().taskAddUsers(tasks);
 
@@ -111,6 +126,9 @@ public final class InstanceRestartCoordinator {
 
         Date restartTime = new Date();
         HisTask restartHistory = buildRestartHistory(instance, targetNode, context, restartTime);
+        if (newRoot != null) {
+            restartHistory.setExecutionId(newRoot.getId());
+        }
         FlowEngine.eventWaitService().cancelByInstanceIds(Collections.singletonList(instanceId));
         FlowEngine.taskService().save(task);
         EventArrivalDispatcher.registerBoundaryWaits(
@@ -129,7 +147,8 @@ public final class InstanceRestartCoordinator {
         AssertUtil.isFalse(updated, ExceptionCons.NOT_FOUNT_INSTANCE);
         FlowEngine.userService().saveBatch(users);
         ListenerUtil.executeCreate(new ListenerVariable(definition, instance, targetNode
-            , context.getVariables(), task).setContext(context));
+            , context.getVariables(), task).setContext(context).setExecutionId(listenerExecutionId)
+            .setAttempt(1));
         FlowEngine.hisTaskService().save(restartHistory);
         return instance;
     }

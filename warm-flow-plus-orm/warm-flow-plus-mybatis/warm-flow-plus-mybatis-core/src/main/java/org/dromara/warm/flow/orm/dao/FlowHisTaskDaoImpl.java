@@ -67,4 +67,10 @@ public class FlowHisTaskDaoImpl extends WarmDaoImpl<FlowHisTask> implements Flow
         return getMapper().listByTaskIdAndCooperateTypes(cooperateTypes, TenantDeleteUtil.getEntity(newEntity()).setTaskId(taskId));
     }
 
+    @Override
+    public List<FlowHisTask> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        return getMapper().selectByScope(instanceId, executionId, nodeCodes,
+            TenantDeleteUtil.getEntity(newEntity()));
+    }
+
 }

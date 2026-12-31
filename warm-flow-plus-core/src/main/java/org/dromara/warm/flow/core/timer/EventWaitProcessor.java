@@ -1,6 +1,7 @@
 package org.dromara.warm.flow.core.timer;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
 import org.dromara.warm.flow.core.config.WarmFlow;
 import org.dromara.warm.flow.core.constant.EventCons;
 import org.dromara.warm.flow.core.entity.EventWait;
@@ -8,6 +9,9 @@ import org.dromara.warm.flow.core.invoker.FrameInvoker;
 import org.dromara.warm.flow.core.orm.dao.FlowEventWaitDao;
 import org.dromara.warm.flow.core.service.event.EventConfig;
 import org.dromara.warm.flow.core.service.impl.EventRuntimeHandler;
+import org.dromara.warm.flow.core.spi.TenantHandler;
+import org.dromara.warm.flow.core.spi.TenantScopeHolder;
+import org.dromara.warm.flow.core.utils.StringUtils;
 import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,11 +55,21 @@ public class EventWaitProcessor {
 
     private static final ThreadLocal<Long> CURRENT_WAIT_ID = new ThreadLocal<>();
 
+    private static final ThreadLocal<Integer> CURRENT_ATTEMPT = new ThreadLocal<>();
+
     /**
      * 当前线程正在处理的等待记录，用于范围取消时排除自身。
      */
     public static Long currentWaitId() {
         return CURRENT_WAIT_ID.get();
+    }
+
+    /**
+     * 当前线程正在处理的事件执行尝试序号；非事件线程默认首次尝试 1。
+     */
+    public static Integer currentAttempt() {
+        Integer attempt = CURRENT_ATTEMPT.get();
+        return attempt == null ? 1 : attempt;
     }
 
     /**
@@ -119,17 +133,23 @@ public class EventWaitProcessor {
         int version = nvl(wait.getVersion()) + 1;
         Long id = wait.getId();
         Date now = new Date();
-
-        EventTaskHandler handler = FrameInvoker.getBean(EventTaskHandler.class);
-        if (handler == null) {
-            // 引擎内置默认处理器：定时启动 / 事件节点触发（覆盖非 Spring 宿主与未注册场景）
-            handler = new EventRuntimeHandler();
-            log.info("未注册自定义 EventTaskHandler，使用引擎内置默认处理器");
-        }
-
+        AutoCloseable tenantScope = null;
         try {
+            tenantScope = bindTenantScope(wait);
+            EventTaskHandler handler = FrameInvoker.getBean(EventTaskHandler.class);
+            if (handler == null) {
+                if (wait.getExecutionId() != null || FlowCapabilityRegistry.isSubProcessReady()) {
+                    throw new IllegalStateException(
+                        "子流程事件等待必须由已注册的事务型 EventTaskHandler 处理，禁止回退到无事务处理器");
+                }
+                // 引擎内置默认处理器：定时启动 / 事件节点触发（覆盖非 Spring 宿主与未注册场景）
+                handler = new EventRuntimeHandler();
+                log.info("未注册自定义 EventTaskHandler，使用引擎内置默认处理器");
+            }
             Long previousWaitId = CURRENT_WAIT_ID.get();
+            Integer previousAttempt = CURRENT_ATTEMPT.get();
             CURRENT_WAIT_ID.set(id);
+            CURRENT_ATTEMPT.set(nvl(wait.getRetryCount()) + 1);
             ScheduledFuture<?> renewal = scheduleLeaseRenewal(wait, version);
             try {
                 if (!renewOrSkip(wait, version, new Date())) {
@@ -148,6 +168,11 @@ public class EventWaitProcessor {
                 } else {
                     CURRENT_WAIT_ID.set(previousWaitId);
                 }
+                if (previousAttempt == null) {
+                    CURRENT_ATTEMPT.remove();
+                } else {
+                    CURRENT_ATTEMPT.set(previousAttempt);
+                }
             }
         } catch (EventLeaseLostException ex) {
             // 租约已被恢复流程接管：不提交结果、不计失败、不覆盖接管方写入的状态
@@ -163,6 +188,8 @@ public class EventWaitProcessor {
         } catch (Throwable ex) {
             log.warn("事件执行失败 id={} eventType={}", id, wait.getEventType(), ex);
             fail(wait, version, ex);
+        } finally {
+            closeTenantScope(tenantScope);
         }
     }
 
@@ -177,23 +204,58 @@ public class EventWaitProcessor {
      * @param now  当前时间
      */
     public void recoverExpired(EventWait wait, Date now) {
-        Long id = wait.getId();
-        int version = nvl(wait.getVersion());
-        String workerId = wait.getLockOwner();
-        String error = "租约过期：执行器 " + (workerId != null ? workerId : "unknown")
-            + " 未在租约期内提交结果";
-        int nextRetryCount = nvl(wait.getRetryCount()) + 1;
-        int maxRetryCount = wait.getMaxRetryCount() != null
-            ? wait.getMaxRetryCount() : defaultMaxRetryCount;
-        boolean dead = nextRetryCount > maxRetryCount;
-        Date retryAt = dead ? null : new Date(now.getTime() + backoffMillis(nextRetryCount));
-        boolean recovered = dao.recoverExpired(id, version, nextRetryCount,
-            dead ? EventCons.STATUS_DEAD : EventCons.STATUS_RETRY, retryAt, now, error);
-        if (recovered) {
-            log.warn("租约过期记录已恢复 id={} 转为 {} retryCount={} worker={}", id,
-                dead ? EventCons.STATUS_DEAD : EventCons.STATUS_RETRY, nextRetryCount, workerId);
+        AutoCloseable tenantScope = bindTenantScope(wait);
+        try {
+            Long id = wait.getId();
+            int version = nvl(wait.getVersion());
+            String workerId = wait.getLockOwner();
+            String error = "租约过期：执行器 " + (workerId != null ? workerId : "unknown")
+                + " 未在租约期内提交结果";
+            int nextRetryCount = nvl(wait.getRetryCount()) + 1;
+            int maxRetryCount = wait.getMaxRetryCount() != null
+                ? wait.getMaxRetryCount() : defaultMaxRetryCount;
+            boolean dead = nextRetryCount > maxRetryCount;
+            Date retryAt = dead ? null : new Date(now.getTime() + backoffMillis(nextRetryCount));
+            boolean recovered = dao.recoverExpired(id, version, nextRetryCount,
+                dead ? EventCons.STATUS_DEAD : EventCons.STATUS_RETRY, retryAt, now, error);
+            if (recovered) {
+                log.warn("租约过期记录已恢复 id={} 转为 {} retryCount={} worker={}", id,
+                    dead ? EventCons.STATUS_DEAD : EventCons.STATUS_RETRY, nextRetryCount, workerId);
+            }
+            // 未命中说明已被其它节点恢复或已完成，无需处理
+        } finally {
+            closeTenantScope(tenantScope);
         }
-        // 未命中说明已被其它节点恢复或已完成，无需处理
+    }
+
+    /**
+     * 为后台事件处理绑定等待记录所属租户上下文，执行结束后恢复。
+     */
+    private AutoCloseable bindTenantScope(EventWait wait) {
+        String tenantId = wait == null ? null : wait.getTenantId();
+        TenantHandler tenantHandler = FlowEngine.tenantHandler();
+        if (tenantHandler != null) {
+            if (tenantHandler.supportsTenantScope()) {
+                AutoCloseable scope = tenantHandler.withTenant(tenantId);
+                return scope == null ? () -> { } : scope;
+            }
+            if (StringUtils.isNotEmpty(tenantId)) {
+                return TenantScopeHolder.open(tenantId);
+            }
+            return () -> { };
+        }
+        return TenantScopeHolder.open(tenantId);
+    }
+
+    private static void closeTenantScope(AutoCloseable tenantScope) {
+        if (tenantScope == null) {
+            return;
+        }
+        try {
+            tenantScope.close();
+        } catch (Exception ex) {
+            log.warn("恢复后台事件处理租户上下文失败", ex);
+        }
     }
 
     /**

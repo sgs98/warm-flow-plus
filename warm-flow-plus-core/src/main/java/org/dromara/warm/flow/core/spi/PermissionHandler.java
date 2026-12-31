@@ -91,4 +91,28 @@ public interface PermissionHandler {
         return convertPermissions(handlers);
     }
 
+    /**
+     * 校验操作人是否具备针对指定流程实例的实例级/调用树级管理权限（如含子流程调用树的终止、整树删除、人工复活等）。
+     * <p>
+     * 内置子流程容器等待任务无办理人（不写 {@code flow_user}），树级操作不能取第一条待办做任务级权限判断。
+     * 默认仅允许该实例的发起人（{@code instance.createBy} 与 {@code handler} 一致）操作；
+     * 宿主可覆盖本方法接入流程管理员或业务所有者权限规则。
+     *
+     * @param instanceId 目标流程实例（通常为调用树根实例）主键
+     * @param action     动作标识（如 {@code TERMINATE}、{@code REMOVE}、{@code REVIVE_SUB_PROCESS}）
+     * @param handler    当前操作人唯一标识
+     * @return 具备权限返回 {@code true}
+     */
+    default boolean hasInstanceActionPermission(Long instanceId, String action, String handler) {
+        if (instanceId == null || org.dromara.warm.flow.core.utils.StringUtils.isEmpty(handler)) {
+            return false;
+        }
+        org.dromara.warm.flow.core.service.InsService insService = org.dromara.warm.flow.core.FlowEngine.insService();
+        if (insService == null) {
+            return false;
+        }
+        org.dromara.warm.flow.core.entity.Instance instance = insService.getById(instanceId);
+        return instance != null && handler.equals(instance.getCreateBy());
+    }
+
 }

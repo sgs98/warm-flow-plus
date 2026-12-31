@@ -6,6 +6,7 @@ import org.dromara.warm.flow.core.entity.EventWait;
 import org.dromara.warm.flow.core.entity.Instance;
 import org.dromara.warm.flow.core.enums.ActivityStatus;
 import org.dromara.warm.flow.core.orm.dao.FlowEventWaitDao;
+import org.dromara.warm.flow.core.spi.TenantScopeHolder;
 
 import java.util.*;
 
@@ -81,14 +82,24 @@ public class TimerScanner {
      * @return 本轮取出的到期记录（最多 {@code batchSize} 条）
      */
     public synchronized List<EventWait> scanBatch(Date now) {
-        List<EventWait> due = new ArrayList<>();
-        boolean firstWaiting = !retryFirst;
-        retryFirst = !retryFirst;
-        scanState(now, firstWaiting, due);
-        if (due.size() < batchSize) {
-            scanState(now, !firstWaiting, due);
+        // 到期扫描按租户隔离存储跨租户读取；单条处理时再由 EventWaitProcessor 绑定记录所属租户
+        AutoCloseable tenantScope = TenantScopeHolder.open(null);
+        try {
+            List<EventWait> due = new ArrayList<>();
+            boolean firstWaiting = !retryFirst;
+            retryFirst = !retryFirst;
+            scanState(now, firstWaiting, due);
+            if (due.size() < batchSize) {
+                scanState(now, !firstWaiting, due);
+            }
+            return due;
+        } finally {
+            try {
+                tenantScope.close();
+            } catch (Exception ignored) {
+                // TenantScopeHolder 的关闭实现不会抛出受检异常
+            }
         }
-        return due;
     }
 
     /**

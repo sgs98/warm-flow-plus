@@ -23,54 +23,28 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * 历史任务记录Mapper接口
+ * 历史任务 Mapper。
  *
  * @author warm
- * @since 2023-03-29
  */
 public interface FlowHisTaskMapper extends WarmMapper<FlowHisTask> {
 
-    /**
-     * 根据instanceId获取未退回的历史记录
-     *
-     * @param instanceId
-     * @param entity
-     * @return
-     */
-    List<FlowHisTask> getNoReject(@Param("instanceId") Long instanceId
-        , @Param("entity") FlowHisTask entity);
+    List<FlowHisTask> getNoReject(@Param("instanceId") Long instanceId, @Param("entity") FlowHisTask entity);
 
-    /**
-     * 根据instanceId和流程编码获取未退回的历史记录
-     *
-     * @param instanceId
-     * @param nodeCodes
-     * @return
-     */
-    List<FlowHisTask> getByInsAndNodeCodes(@Param("instanceId") Long instanceId
-        , @Param("nodeCodes") List<String> nodeCodes
-        , @Param("entity") FlowHisTask entity);
+    List<FlowHisTask> getByInsAndNodeCodes(@Param("instanceId") Long instanceId,
+                                           @Param("nodeCodes") List<String> nodeCodes,
+                                           @Param("entity") FlowHisTask entity);
 
-
-    /**
-     * 根据instanceIds删除
-     *
-     * @param instanceIds 主键
-     * @param entity
-     * @return 结果
-     */
     int deleteByInsIds(@Param("instanceIds") List<Long> instanceIds, @Param("entity") FlowHisTask entity);
 
-    /**
-     * 逻辑删除
-     *
-     * @param instanceIds 需要删除的数据主键集合
-     * @return 结果
-     */
-    int updateByInsIdsLogic(@Param("instanceIds") Collection<? extends Serializable> instanceIds
-        , @Param("entity") FlowHisTask entity, @Param("logicDeleteValue") String logicDeleteValue
-        , @Param("logicNotDeleteValue") String logicNotDeleteValue);
+    int updateByInsIdsLogic(@Param("instanceIds") Collection<? extends Serializable> instanceIds,
+                            @Param("entity") FlowHisTask entity,
+                            @Param("logicDeleteValue") String logicDeleteValue,
+                            @Param("logicNotDeleteValue") String logicNotDeleteValue);
 
-    List<FlowHisTask> listByTaskIdAndCooperateTypes(@Param("cooperateTypes") String[] cooperateTypes
-        , @Param("entity") FlowHisTask entity);
+    List<FlowHisTask> listByTaskIdAndCooperateTypes(@Param("cooperateTypes") String[] cooperateTypes,
+                                                    @Param("entity") FlowHisTask entity);
+
+    List<FlowHisTask> selectByScope(@Param("instanceId") Long instanceId, @Param("executionId") Long executionId,
+                                    @Param("nodeCodes") List<String> nodeCodes, @Param("entity") FlowHisTask entity);
 }

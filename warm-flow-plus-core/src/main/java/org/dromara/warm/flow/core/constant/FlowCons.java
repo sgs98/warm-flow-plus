@@ -57,6 +57,46 @@ public class FlowCons {
     public static final String WF_RESERVED_PREFIX = "_wf_";
 
     /**
+     * 根执行作用域类型。
+     */
+    public static final String EXECUTION_TYPE_ROOT = "ROOT";
+
+    /**
+     * 内置子流程执行作用域类型。
+     */
+    public static final String EXECUTION_TYPE_EMBEDDED = "EMBEDDED";
+
+    /**
+     * 执行作用域状态：运行活跃中。
+     */
+    public static final String EXEC_STATUS_ACTIVE = "ACTIVE";
+
+    /**
+     * 执行作用域状态：整作用域活动载体替换中（如实例级撤回），期间抑制 active_count 归零收口。
+     */
+    public static final String EXEC_STATUS_RECONFIGURING = "RECONFIGURING";
+
+    /**
+     * 执行作用域状态：正在执行终态收口仲裁。
+     */
+    public static final String EXEC_STATUS_COMPLETING = "COMPLETING";
+
+    /**
+     * 执行作用域状态：正常完成。
+     */
+    public static final String EXEC_STATUS_COMPLETED = "COMPLETED";
+
+    /**
+     * 执行作用域状态：已取消（含超时中断或父级终止/撤回）。
+     */
+    public static final String EXEC_STATUS_CANCELLED = "CANCELLED";
+
+    /**
+     * 执行作用域状态：因错误中断。
+     */
+    public static final String EXEC_STATUS_ERROR = "ERROR";
+
+    /**
      * 监听器路径解析正则，拆分监听器类路径与参数片段。
      */
     public static final Pattern LISTENER_PATTERN = Pattern.compile("^([^()]*)(.*)$");

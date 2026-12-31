@@ -151,4 +151,14 @@ public class FlowEventWait implements EventWait {
      */
     private String lastError;
 
+    /**
+     * 所属执行作用域ID
+     */
+    private Long executionId;
+
+    /**
+     * 等待记录分类（EVENT）
+     */
+    private String waitKind;
+
 }

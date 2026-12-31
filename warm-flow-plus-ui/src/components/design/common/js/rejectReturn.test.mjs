@@ -346,7 +346,7 @@ test('pending node rename keeps the stable canvas identity and cannot enable dir
   })
   assert.equal(result, true)
   const caller = readFileSync(new URL('../vue/propertySetting.vue', import.meta.url), 'utf8')
-  assert.match(caller, /v-bind="componentType === between \? \{ nodeId: objId \} : \{\}"/)
+  assert.match(caller, /v-bind="componentType === between \? \{ nodeId: objId(?:, lf(?:, designModel)?)? \} : \{\}"/)
 })
 
 test('committed rename refreshes the graph snapshot when saving fails and editing continues', () => {

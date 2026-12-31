@@ -69,10 +69,11 @@ create table FLOW_NODE
     UPDATE_BY       VARCHAR2(64) default '',
     EXT        CLOB,
     NODE_CONFIG CLOB,
-    EVENT_TYPE          VARCHAR2(40),
+    EVENT_TYPE          VARCHAR2(40) not null,
     EVENT_NAME          VARCHAR2(100),
     ATTACHED_TO_NODE_CODE VARCHAR2(100),
     INTERRUPTING        NUMBER(1),
+    SCOPE_NODE_CODE     VARCHAR2(100),
     DEL_FLAG        VARCHAR2(1)   default '0',
     TENANT_ID       VARCHAR2(40)
 );
@@ -104,6 +105,7 @@ comment on column FLOW_NODE.EVENT_TYPE is '事件类型（MESSAGE_START TIMER_ST
 comment on column FLOW_NODE.EVENT_NAME is '事件名称（消息事件使用）';
 comment on column FLOW_NODE.ATTACHED_TO_NODE_CODE is '边界事件附着的任务节点编码';
 comment on column FLOW_NODE.INTERRUPTING is '边界事件是否中断型';
+comment on column FLOW_NODE.SCOPE_NODE_CODE is '直接所属的内置子流程容器节点编码（根流程节点为空）';
 comment on column FLOW_NODE.DEL_FLAG is '删除标志';
 comment on column FLOW_NODE.TENANT_ID is '租户id';
 comment on column FLOW_NODE.PERMISSION_FLAG is '权限标识（权限类型:权限标识，可以多个，用@@隔开)';
@@ -173,6 +175,7 @@ create table FLOW_INSTANCE
 alter table FLOW_INSTANCE
     add constraint PK_FLOW_INSTANCE primary key (ID);
 
+
 comment on table FLOW_INSTANCE is '流程实例表';
 comment on column FLOW_INSTANCE.ID is '主键id';
 comment on column FLOW_INSTANCE.DEFINITION_ID is '对应flow_definition表的id';
@@ -203,6 +206,7 @@ create table FLOW_TASK
     FLOW_STATUS   VARCHAR2(20) not null,
     FORM_CUSTOM   VARCHAR2(1) default 'N',
     FORM_PATH     VARCHAR2(100),
+    EXECUTION_ID  NUMBER(20),
     CREATE_TIME   DATE,
     CREATE_BY     VARCHAR2(64) default '',
     UPDATE_TIME   DATE,
@@ -214,6 +218,8 @@ create table FLOW_TASK
 alter table FLOW_TASK
     add constraint PK_FLOW_TASK primary key (ID);
 
+create index IDX_FLOW_TASK_INS_EXEC on FLOW_TASK (INSTANCE_ID, EXECUTION_ID);
+
 comment on table FLOW_TASK is '待办任务表';
 comment on column FLOW_TASK.ID is '主键id';
 comment on column FLOW_TASK.DEFINITION_ID is '对应flow_definition表的id';
@@ -224,6 +230,7 @@ comment on column FLOW_TASK.NODE_TYPE is '节点类型 (0开始节点 1中间节
 comment on column FLOW_TASK.FLOW_STATUS is '任务状态（pending待审批 pass通过 auto_pass自动审批 back退回 invalid失效 take_back拿回 copy抄送；任务结果，勿套用实例状态编码）';
 comment on column FLOW_TASK.FORM_CUSTOM is '审批表单是否自定义 (Y是 N否)';
 comment on column FLOW_TASK.FORM_PATH is '审批表单路径';
+comment on column FLOW_TASK.EXECUTION_ID is '所属执行作用域id（flow_execution.id）';
 comment on column FLOW_TASK.CREATE_TIME is '创建时间';
 comment on column FLOW_TASK.CREATE_BY is '创建人';
 comment on column FLOW_TASK.UPDATE_TIME is '更新时间';
@@ -253,6 +260,7 @@ create table FLOW_HIS_TASK
     VARIABLE         CLOB,
     EXT              CLOB,
     NODE_CONFIG      CLOB,
+    EXECUTION_ID     NUMBER(20),
     CREATE_TIME      DATE,
     UPDATE_TIME      DATE,
     DEL_FLAG         VARCHAR2(1) default '0',
@@ -262,6 +270,8 @@ create table FLOW_HIS_TASK
 
 alter table FLOW_HIS_TASK
     add constraint PK_FLOW_HIS_TASK primary key (ID);
+
+create index IDX_FLOW_HIS_TASK_INS_EXEC on FLOW_HIS_TASK (INSTANCE_ID, EXECUTION_ID);
 
 comment on table FLOW_HIS_TASK is '历史任务记录表';
 comment on column FLOW_HIS_TASK.ID is '主键id';
@@ -281,6 +291,7 @@ comment on column FLOW_HIS_TASK.MESSAGE is '审批意见';
 comment on column FLOW_HIS_TASK.VARIABLE is '任务变量';
 comment on column FLOW_HIS_TASK.EXT is '扩展字段，预留给业务系统使用';
 comment on column FLOW_HIS_TASK.NODE_CONFIG is '节点配置（服务任务等引擎配置与自定义扩展属性json）';
+comment on column FLOW_HIS_TASK.EXECUTION_ID is '所属执行作用域id（flow_execution.id）';
 comment on column FLOW_HIS_TASK.CREATE_TIME is '任务开始时间';
 comment on column FLOW_HIS_TASK.UPDATE_TIME is '审批完成时间';
 comment on column FLOW_HIS_TASK.DEL_FLAG is '删除标志';
@@ -323,35 +334,37 @@ comment on column FLOW_USER.TENANT_ID is '租户id';
 create index USER_PROCESSED_TYPE on FLOW_USER (PROCESSED_BY, TYPE);
 create index USER_ASSOCIATED_IDX on FLOW_USER (ASSOCIATED);
 
--- 事件等待表：定时 / 消息等需要“等待”的事件统一落在此表，状态独立于流程状态。
+-- 事件等待表：定时 / 消息等需要“等待”的记录统一落在此表，状态独立于流程状态。
 create table FLOW_EVENT_WAIT
 (
-    ID                NUMBER(20)    not null,
-    TENANT_ID         VARCHAR2(40),
-    DEL_FLAG          VARCHAR2(1) default '0',
-    DEFINITION_ID     NUMBER(20),
-    INSTANCE_ID       NUMBER(20),
-    NODE_CODE         VARCHAR2(100),
-    EVENT_TYPE        VARCHAR2(40)  not null,
-    EVENT_NAME        VARCHAR2(100),
-    ATTACHED_TASK_ID  NUMBER(20),
-    TRIGGER_TYPE      VARCHAR2(40),
-    TRIGGER_INTERVAL  VARCHAR2(100),
-    NEXT_TRIGGER_AT   DATE,
-    TIMEZONE          VARCHAR2(40),
-    REPEAT_COUNT      NUMBER(10),
-    MAX_REPEAT_COUNT  NUMBER(10),
-    STATUS            VARCHAR2(20)  not null,
-    RETRY_COUNT       NUMBER(10),
-    MAX_RETRY_COUNT   NUMBER(10),
-    RETRY_AT          DATE,
-    LOCK_OWNER        VARCHAR2(64),
-    LOCK_UNTIL        DATE,
-    VERSION           NUMBER(10),
-    PAYLOAD           CLOB,
-    LAST_ERROR        VARCHAR2(500),
-    CREATE_TIME       DATE,
-    UPDATE_TIME       DATE
+    ID                  NUMBER(20)    not null,
+    TENANT_ID           VARCHAR2(40),
+    DEL_FLAG            VARCHAR2(1) default '0',
+    DEFINITION_ID       NUMBER(20),
+    INSTANCE_ID         NUMBER(20),
+    EXECUTION_ID        NUMBER(20),
+    NODE_CODE           VARCHAR2(100),
+    WAIT_KIND           VARCHAR2(20) default 'EVENT',
+    EVENT_TYPE          VARCHAR2(40) not null,
+    EVENT_NAME          VARCHAR2(100),
+    ATTACHED_TASK_ID    NUMBER(20),
+    TRIGGER_TYPE        VARCHAR2(40),
+    TRIGGER_INTERVAL    VARCHAR2(100),
+    NEXT_TRIGGER_AT     DATE,
+    TIMEZONE            VARCHAR2(40),
+    REPEAT_COUNT        NUMBER(10),
+    MAX_REPEAT_COUNT    NUMBER(10),
+    STATUS              VARCHAR2(20)  not null,
+    RETRY_COUNT         NUMBER(10),
+    MAX_RETRY_COUNT     NUMBER(10),
+    RETRY_AT            DATE,
+    LOCK_OWNER          VARCHAR2(64),
+    LOCK_UNTIL          DATE,
+    VERSION             NUMBER(10),
+    PAYLOAD             CLOB,
+    LAST_ERROR          VARCHAR2(500),
+    CREATE_TIME         DATE,
+    UPDATE_TIME         DATE
 );
 
 alter table FLOW_EVENT_WAIT
@@ -363,9 +376,11 @@ comment on column FLOW_EVENT_WAIT.TENANT_ID is '租户id';
 comment on column FLOW_EVENT_WAIT.DEL_FLAG is '删除标志';
 comment on column FLOW_EVENT_WAIT.DEFINITION_ID is '流程定义id（定时启动事件必须有）';
 comment on column FLOW_EVENT_WAIT.INSTANCE_ID is '流程实例id（实例等待事件必须有）';
+comment on column FLOW_EVENT_WAIT.EXECUTION_ID is '所属执行作用域id（flow_execution.id）';
 comment on column FLOW_EVENT_WAIT.NODE_CODE is '事件节点编码（定位沿用 definition_id + node_code）';
-comment on column FLOW_EVENT_WAIT.EVENT_TYPE is '事件类型（MESSAGE_START TIMER_START TIMER_CATCH MESSAGE_CATCH MESSAGE_THROW TIMER_BOUNDARY MESSAGE_BOUNDARY ERROR_CATCH ERROR_BOUNDARY TERMINATE_END MESSAGE_END）';
-comment on column FLOW_EVENT_WAIT.EVENT_NAME is '事件名称（消息事件使用）';
+comment on column FLOW_EVENT_WAIT.WAIT_KIND is '等待分类（EVENT事件等待，空值兼容为EVENT）';
+comment on column FLOW_EVENT_WAIT.EVENT_TYPE is '事件类型';
+comment on column FLOW_EVENT_WAIT.EVENT_NAME is '事件名称（消息事件或错误码使用）';
 comment on column FLOW_EVENT_WAIT.ATTACHED_TASK_ID is '边界事件关联的待办任务id';
 comment on column FLOW_EVENT_WAIT.TRIGGER_TYPE is '触发策略类型（AFTER FIXED POINT_IN_TIME）';
 comment on column FLOW_EVENT_WAIT.TRIGGER_INTERVAL is '触发策略原始配置';
@@ -392,3 +407,44 @@ create index EVENT_WAIT_TENANT_RETRY on FLOW_EVENT_WAIT (TENANT_ID, STATUS, RETR
 create index EVENT_WAIT_INSTANCE_TASK on FLOW_EVENT_WAIT (INSTANCE_ID, ATTACHED_TASK_ID);
 create index EVENT_WAIT_NAME_INST_STATUS on FLOW_EVENT_WAIT (EVENT_NAME, INSTANCE_ID, STATUS);
 create index EVENT_WAIT_DEF_NODE_STATUS on FLOW_EVENT_WAIT (DEFINITION_ID, NODE_CODE, STATUS);
+create index IDX_EVENT_WAIT_INS_EXEC on FLOW_EVENT_WAIT (INSTANCE_ID, EXECUTION_ID, STATUS);
+
+-- 流程执行作用域表（2.2.0 子流程底座）
+create table FLOW_EXECUTION
+(
+    ID                  NUMBER(20)   not null,
+    INSTANCE_ID         NUMBER(20)   not null,
+    PARENT_EXECUTION_ID NUMBER(20),
+    OWNER_TASK_ID       NUMBER(20),
+    NODE_CODE           VARCHAR2(100),
+    EXECUTION_TYPE      VARCHAR2(20) not null,
+    STATUS              VARCHAR2(20) not null,
+    ACTIVE_COUNT        NUMBER(10) default 1 not null,
+    VERSION             NUMBER(10) default 0 not null,
+    CREATE_TIME         DATE,
+    UPDATE_TIME         DATE,
+    DEL_FLAG            VARCHAR2(1) default '0',
+    TENANT_ID           VARCHAR2(40)
+);
+
+alter table FLOW_EXECUTION
+    add constraint PK_FLOW_EXECUTION primary key (ID);
+
+create unique index UK_FLOW_EXEC_OWNER_TASK on FLOW_EXECUTION (OWNER_TASK_ID);
+create index IDX_FLOW_EXEC_INS on FLOW_EXECUTION (INSTANCE_ID, STATUS);
+create index IDX_FLOW_EXEC_PARENT on FLOW_EXECUTION (PARENT_EXECUTION_ID);
+
+comment on table FLOW_EXECUTION is '流程执行作用域表';
+comment on column FLOW_EXECUTION.ID is '主键id';
+comment on column FLOW_EXECUTION.INSTANCE_ID is '所属流程实例id';
+comment on column FLOW_EXECUTION.PARENT_EXECUTION_ID is '父执行作用域id（根作用域为空）';
+comment on column FLOW_EXECUTION.OWNER_TASK_ID is '创建本次内置子流程调用的父容器等待任务id（根作用域为空，非空唯一）';
+comment on column FLOW_EXECUTION.NODE_CODE is '创建该作用域的内置子流程容器节点编码（根作用域为空）';
+comment on column FLOW_EXECUTION.EXECUTION_TYPE is '作用域类型（ROOT根作用域 EMBEDDED内置子流程作用域）';
+comment on column FLOW_EXECUTION.STATUS is '作用域状态（ACTIVE RECONFIGURING COMPLETING COMPLETED CANCELLED ERROR）';
+comment on column FLOW_EXECUTION.ACTIVE_COUNT is '当前作用域活动业务路径持有数';
+comment on column FLOW_EXECUTION.VERSION is '乐观锁版本号';
+comment on column FLOW_EXECUTION.CREATE_TIME is '创建时间';
+comment on column FLOW_EXECUTION.UPDATE_TIME is '更新时间';
+comment on column FLOW_EXECUTION.DEL_FLAG is '删除标志';
+comment on column FLOW_EXECUTION.TENANT_ID is '租户id';

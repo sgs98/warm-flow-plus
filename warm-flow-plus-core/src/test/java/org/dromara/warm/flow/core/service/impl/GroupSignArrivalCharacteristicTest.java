@@ -593,7 +593,7 @@ class GroupSignArrivalCharacteristicTest {
                 return resolver.apply(handlers);
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
     }
 
     private Definition simpleFlow(String flowCode, String firstCode, String firstEventType) {

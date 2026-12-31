@@ -50,4 +50,15 @@ public class TaskMemDao<T extends Task> extends InMemoryDao<T> implements FlowTa
                 .map(this::copyOf)
                 .collect(Collectors.toList());
     }
+
+    @Override
+    public List<T> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        log.add(name() + ".selectByScope[instanceId=" + instanceId + ",executionId=" + executionId + ",nodeCodes=" + nodeCodes + "]");
+        return store.values().stream()
+            .filter(t -> Objects.equals(t.getInstanceId(), instanceId)
+                && Objects.equals(t.getExecutionId(), executionId)
+                && (nodeCodes == null || nodeCodes.isEmpty() || nodeCodes.contains(t.getNodeCode())))
+            .map(this::copyOf)
+            .collect(Collectors.toList());
+    }
 }

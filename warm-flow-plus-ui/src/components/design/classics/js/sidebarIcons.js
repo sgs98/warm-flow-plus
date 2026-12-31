@@ -15,6 +15,7 @@ const COLOR = {
   inclusive: '146,84,222', // 紫：包含
   service: '79,70,229',    // 靛蓝：服务任务
   event: '217,70,239',     // 品红：事件（定时 / 消息 / 终止）
+  subprocess: '99,102,241', // 靛蓝：内置子流程
 }
 
 const stroke = (rgb) => `rgb(${rgb})`
@@ -175,20 +176,6 @@ export const inclusiveIcon = `
   <circle cx="25" cy="25" r="1.8" fill="${stroke(COLOR.inclusive)}"/>
 </svg>`
 
-/**
- * 节点图标映射表
- * key: node type, value: svg string
- */
-export const nodeIcons = {
-  start: startIcon,
-  between: betweenIcon,
-  end: endIcon,
-  serial: serialIcon,
-  parallel: parallelIcon,
-  inclusive: inclusiveIcon,
-  service: serviceIcon,
-}
-
 // ========== 网关分组入口 ==========
 
 /**
@@ -202,3 +189,16 @@ export const gatewayIcon = `
   <circle cx="17.5" cy="31" r="1.6" fill="${stroke(COLOR.serial)}"/>
   <circle cx="32.5" cy="31" r="1.6" fill="${stroke(COLOR.serial)}"/>
 </svg>`
+
+
+/**
+ * 内置子流程容器：圆角矩形卡片 + 虚线内框与加号（与经典容器节点一致）
+ */
+export const embeddedSubProcessIcon = `
+<svg viewBox="0 0 100 80" xmlns="http://www.w3.org/2000/svg">
+  <rect x="5" y="5" width="90" height="70" rx="8" fill="${ICON_BG}" stroke="${stroke(COLOR.subprocess)}" stroke-width="1.5"/>
+  <rect x="12" y="10" width="32" height="26" rx="5" ry="5" fill="${rgba(COLOR.subprocess, 0.08)}" stroke="${stroke(COLOR.subprocess)}" stroke-width="1.2"/>
+  <rect x="17" y="15" width="22" height="16" rx="3" fill="none" stroke="${stroke(COLOR.subprocess)}" stroke-width="1.3" stroke-dasharray="2.4 1.8"/>
+  <path d="M28 20v6M25 23h6" fill="none" stroke="${stroke(COLOR.subprocess)}" stroke-width="1.4" stroke-linecap="round"/>
+</svg>`
+

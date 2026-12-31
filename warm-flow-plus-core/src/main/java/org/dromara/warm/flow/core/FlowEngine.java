@@ -24,12 +24,10 @@ import org.dromara.warm.flow.core.service.event.EventPublisher;
 import org.dromara.warm.flow.core.service.task.AutoNodeExecutor;
 import org.dromara.warm.flow.core.spi.*;
 import org.dromara.warm.flow.core.spi.impl.DefaultStatusMapper;
-import org.dromara.warm.flow.core.utils.ClassUtil;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.ObjectUtil;
-import org.dromara.warm.flow.core.utils.StringUtils;
 import org.dromara.warm.flow.core.workflow.WorkflowService;
 
-import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
@@ -51,6 +49,9 @@ public class FlowEngine {
     private static Supplier<Form> formSupplier;
 
     private static Supplier<EventWait> eventWaitSupplier;
+    private static Supplier<ExecutionScope> executionScopeSupplier;
+
+    private static volatile FlowMutationExecutor mutationExecutor = FlowMutationExecutor.DIRECT;
 
     private static WarmFlow flowConfig;
 
@@ -183,6 +184,15 @@ public class FlowEngine {
      */
     public static EventWaitService eventWaitService() {
         return FrameInvoker.getBean(EventWaitService.class);
+    }
+
+    /**
+     * 获取流程执行作用域服务。
+     *
+     * @return 流程执行作用域服务
+     */
+    public static ExecutionScopeService executionScopeService() {
+        return FrameInvoker.getBean(ExecutionScopeService.class);
     }
 
     /**
@@ -366,6 +376,47 @@ public class FlowEngine {
     }
 
     /**
+     * 注册执行作用域实体工厂。
+     *
+     * @param supplier 执行作用域实体供应器
+     */
+    public static void setNewExecutionScope(Supplier<ExecutionScope> supplier) {
+        FlowEngine.executionScopeSupplier = supplier;
+    }
+
+    /**
+     * 创建执行作用域实体。
+     *
+     * @return 执行作用域实体
+     */
+    public static ExecutionScope newExecutionScope() {
+        return executionScopeSupplier.get();
+    }
+
+    /**
+     * 获取统一流程变更事务执行器；未由 starter 显式注册时返回直通实现 {@link FlowMutationExecutor#DIRECT}。
+     *
+     * @return 流程变更事务执行器
+     */
+    public static FlowMutationExecutor mutationExecutor() {
+        FlowMutationExecutor current = mutationExecutor;
+        if (current != null && current != FlowMutationExecutor.DIRECT) {
+            return current;
+        }
+        FlowMutationExecutor bean = FrameInvoker.getBean(FlowMutationExecutor.class);
+        return bean != null ? bean : FlowMutationExecutor.DIRECT;
+    }
+
+    /**
+     * 设置统一流程变更事务执行器；传 {@code null} 时恢复为 {@link FlowMutationExecutor#DIRECT}。
+     *
+     * @param executor 事务执行器
+     */
+    public static void setMutationExecutor(FlowMutationExecutor executor) {
+        FlowEngine.mutationExecutor = executor == null ? FlowMutationExecutor.DIRECT : executor;
+    }
+
+    /**
      * 获取引擎配置。
      *
      * @return 引擎配置
@@ -384,31 +435,25 @@ public class FlowEngine {
     }
 
     /**
-     * 初始化数据填充处理器。
-     *
-     * @param handlerPath 处理器类路径，为空时使用默认实现或容器中的 Bean
+     * 初始化数据填充处理器：从容器获取 Bean，未注册时使用默认实现。
      */
-    public static void initDataFillHandler(String handlerPath) {
-        dataFillHandler = initBean(DataFillHandler.class, handlerPath, () -> new DataFillHandler() {
+    public static void initDataFillHandler() {
+        dataFillHandler = initBean(DataFillHandler.class, () -> new DataFillHandler() {
         });
     }
 
     /**
-     * 初始化租户处理器。
-     *
-     * @param handlerPath 处理器类路径，为空时尝试从容器获取
+     * 初始化租户处理器：从容器获取 Bean，未注册时为空（单租户）。
      */
-    public static void initTenantHandler(String handlerPath) {
-        tenantHandler = initBean(TenantHandler.class, handlerPath, null);
+    public static void initTenantHandler() {
+        tenantHandler = initBean(TenantHandler.class, null);
     }
 
     /**
-     * 初始化办理人权限处理器。
-     *
-     * @param handlerPath 处理器类路径，为空时尝试从容器获取
+     * 初始化办理人权限处理器：从容器获取 Bean，未注册时为空（不校验权限）。
      */
-    public static void initPermissionHandler(String handlerPath) {
-        permissionHandler = initBean(PermissionHandler.class, handlerPath, null);
+    public static void initPermissionHandler() {
+        permissionHandler = initBean(PermissionHandler.class, null);
     }
 
     /**
@@ -420,12 +465,10 @@ public class FlowEngine {
     }
 
     /**
-     * 初始化状态映射器。
-     *
-     * @param handlerPath 映射器类路径，为空时使用容器中的 Bean 或默认实现
+     * 初始化状态映射器：从容器获取 Bean，未注册时使用默认实现。
      */
-    public static void initStatusMapper(String handlerPath) {
-        statusMapper = initBean(StatusMapper.class, handlerPath, DefaultStatusMapper::new);
+    public static void initStatusMapper() {
+        statusMapper = initBean(StatusMapper.class, DefaultStatusMapper::new);
     }
 
     /**
@@ -508,33 +551,20 @@ public class FlowEngine {
     }
 
     /**
-     * 初始化bean，先从yml配置获取bean的全包名路径，否则从spring容器获取bean，如果都没有，则通过supplier获取bean
+     * 初始化处理器：从容器（Spring Bean / 测试挂具注册表）按类型获取 Bean，
+     * 容器中未注册时使用 supplier 提供的默认实现。
      *
-     * @param tClazz   bean的class类型
-     * @param beanPath bean全包名路径
-     * @param supplier 获取bean的lambda
-     * @param <T>      bean类型
-     * @return bean
+     * @param tClazz   Bean 的接口类型
+     * @param supplier 容器无 Bean 时的默认实现，可为 null
+     * @param <T>      Bean 类型
+     * @return Bean；均未提供时返回 null
      */
-    private static <T> T initBean(Class<T> tClazz, String beanPath, Supplier<T> supplier) {
-        T hander = null;
-        try {
-            if (!StringUtils.isEmpty(beanPath)) {
-                Class<?> clazz = ClassUtil.getClazz(beanPath);
-                if (clazz != null && tClazz.isAssignableFrom(clazz)) {
-                    Constructor<?> constructor = clazz.getConstructor();
-                    hander = tClazz.cast(constructor.newInstance());
-                }
-            }
-        } catch (Exception ignored) {
+    private static <T> T initBean(Class<T> tClazz, Supplier<T> supplier) {
+        T handler = FrameInvoker.getBean(tClazz);
+        if (handler == null && supplier != null) {
+            handler = supplier.get();
         }
-        if (hander == null) {
-            hander = FrameInvoker.getBean(tClazz);
-        }
-        if (hander == null && supplier != null) {
-            hander = supplier.get();
-        }
-        return hander;
+        return handler;
     }
 
 }

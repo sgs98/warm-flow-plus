@@ -1,7 +1,7 @@
 <template>
   <div
       class="mimic-terminal"
-      :class="['is-' + variant, { 'is-runtime': isRuntime }]"
+      :class="['is-' + variant, { 'is-runtime': isRuntime, 'is-long': label.length > 2 }]"
       :style="terminalStyle"
       @click="editNode">
     <span v-if="variant === 'start'" class="mimic-terminal-play" aria-hidden="true">
@@ -107,6 +107,32 @@ const editNode = () => {
   inset: 2px;
   border-radius: 50%;
   background: var(--wf-text-secondary, #86909c);
+}
+
+.mimic-terminal.is-long {
+  padding: 0 4px;
+  gap: 4px;
+}
+
+.mimic-terminal.is-long .mimic-terminal-play {
+  width: 12px;
+  height: 12px;
+  flex-basis: 12px;
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+}
+
+.mimic-terminal.is-long .mimic-terminal-dot {
+  width: 8px;
+  height: 8px;
+  flex-basis: 8px;
+}
+
+.mimic-terminal.is-long .mimic-terminal-text {
+  font-size: 10px;
+  letter-spacing: -0.2px;
 }
 
 .mimic-terminal-text {

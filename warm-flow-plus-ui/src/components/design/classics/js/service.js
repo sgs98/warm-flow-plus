@@ -14,6 +14,7 @@ class ServiceModel extends RectNodeModel {
     this.width = 100;
     this.height = 80;
     this.radius = 8;
+    this.resizable = false;
   }
 
   getNodeStyle() {

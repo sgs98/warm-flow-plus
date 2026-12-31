@@ -223,4 +223,23 @@ public interface HisTask extends RootEntity {
 
     HisTask setFormPath(String formPath);
 
+    /**
+     * 获取所属执行作用域主键（{@code flow_execution.id}）；隐式根兼容模式返回 {@code null}。
+     *
+     * @return 执行作用域 ID
+     */
+    default Long getExecutionId() {
+        return null;
+    }
+
+    /**
+     * 设置所属执行作用域主键。
+     *
+     * @param executionId 执行作用域 ID
+     * @return 当前历史任务
+     */
+    default HisTask setExecutionId(Long executionId) {
+        return this;
+    }
+
 }

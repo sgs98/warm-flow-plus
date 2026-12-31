@@ -305,4 +305,13 @@ public interface FlowEventWaitMapper extends WarmMapper<FlowEventWait> {
      */
     int cancelByDefinitionId(@Param("definitionId") Long definitionId, @Param("now") Date now,
                              @Param("delFlag") String delFlag);
+
+    List<FlowEventWait> selectByScope(@Param("instanceId") Long instanceId,
+                                      @Param("executionId") Long executionId,
+                                      @Param("waitKind") String waitKind,
+                                      @Param("entity") FlowEventWait entity);
+
+    int cancelByExecutionId(@Param("instanceId") Long instanceId, @Param("executionId") Long executionId,
+                            @Param("now") Date now, @Param("excludedWaitId") Long excludedWaitId,
+                            @Param("delFlag") String delFlag);
 }

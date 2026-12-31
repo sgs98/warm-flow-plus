@@ -43,5 +43,6 @@ public class TestNode implements Node {
     private String eventName;
     private String attachedToNodeCode;
     private Boolean interrupting;
+    private String scopeNodeCode;
     private List<Skip> skipList = new ArrayList<>();
 }

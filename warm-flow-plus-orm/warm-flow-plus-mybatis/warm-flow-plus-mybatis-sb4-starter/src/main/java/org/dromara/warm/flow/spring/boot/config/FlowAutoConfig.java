@@ -20,11 +20,15 @@ import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.ibatis.type.JdbcType;
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.capability.FlowCapability;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
 import org.dromara.warm.flow.core.config.WarmFlow;
+import org.dromara.warm.flow.core.spi.TenantHandler;
 import org.dromara.warm.flow.core.orm.dao.*;
 import org.dromara.warm.flow.core.service.*;
 import org.dromara.warm.flow.core.service.impl.*;
 import org.dromara.warm.flow.core.timer.EventTaskHandler;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.workflow.WorkflowService;
 import org.dromara.warm.flow.orm.dao.*;
 import org.dromara.warm.flow.orm.entity.*;
@@ -167,6 +171,26 @@ public class FlowAutoConfig extends BeanConfig {
         return new EventWaitServiceImpl().setDao(dao);
     }
 
+    @Bean
+    public FlowExecutionScopeDao executionScopeDao() {
+        return new FlowExecutionScopeDaoImpl();
+    }
+
+    @Bean
+    public ExecutionScopeService executionScopeService(FlowExecutionScopeDao dao) {
+        return new ExecutionScopeServiceImpl().setDao(dao);
+    }
+
+    /**
+     * 存在宿主事务管理器时注册统一流程变更事务执行器（REQUIRED + 死锁整事务重放）。
+     */
+    @Bean
+    @ConditionalOnBean(PlatformTransactionManager.class)
+    @ConditionalOnMissingBean(FlowMutationExecutor.class)
+    public FlowMutationExecutor flowMutationExecutor(PlatformTransactionManager transactionManager) {
+        return new SpringFlowMutationExecutor(transactionManager);
+    }
+
     /**
      * 注册事件运行时默认处理器：定时 / 消息触发后的真实流程推进。
      * <p>
@@ -200,19 +224,33 @@ public class FlowAutoConfig extends BeanConfig {
         FlowEngine.setNewUser(FlowUser::new);
         FlowEngine.setNewForm(FlowForm::new);
         FlowEngine.setNewEventWait(FlowEventWait::new);
+        FlowEngine.setNewExecutionScope(FlowExecutionScope::new);
     }
 
     @Override
     public void after(WarmFlow flowConfig) {
         loadXml(sqlSessionFactory);
         CommonUtil.setDataSourceType(flowConfig, sqlSessionFactory.getConfiguration());
+        FlowCapabilityRegistry.register(FlowCapability.SUB_PROCESS_STORAGE_V1);
+        PlatformTransactionManager tm = transactionManager == null ? null : transactionManager.getIfAvailable();
+        // 不支持子流程的宿主仍可运行普通流程；发布或运行子流程时再校验能力。
+        FlowCapabilityRegistry.unregister(FlowCapability.SUB_PROCESS_RUNTIME_V1);
+        if (tm == null) {
+            FlowCapabilityRegistry.unregister(FlowCapability.FLOW_MUTATION_TX_V1);
+            return;
+        }
+        FlowCapabilityRegistry.register(FlowCapability.FLOW_MUTATION_TX_V1);
+        TenantHandler tenantHandler = FlowEngine.tenantHandler();
+        if (tenantHandler == null || tenantHandler.supportsTenantScope()) {
+            FlowCapabilityRegistry.register(FlowCapability.SUB_PROCESS_RUNTIME_V1);
+        }
     }
 
     private void loadXml(SqlSessionFactory factory) {
         List<String> mapperList = List.of("warm/flow/FlowDefinitionMapper.xml", "warm/flow/FlowHisTaskMapper.xml",
             "warm/flow/FlowInstanceMapper.xml", "warm/flow/FlowNodeMapper.xml", "warm/flow/FlowFormMapper.xml",
             "warm/flow/FlowEventWaitMapper.xml", "warm/flow/FlowSkipMapper.xml", "warm/flow/FlowTaskMapper.xml",
-            "warm/flow/FlowUserMapper.xml");
+            "warm/flow/FlowUserMapper.xml", "warm/flow/FlowExecutionScopeMapper.xml");
         org.apache.ibatis.session.Configuration configuration = factory.getConfiguration();
         configuration.setJdbcTypeForNull(JdbcType.NULL);
         try {

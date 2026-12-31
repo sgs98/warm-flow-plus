@@ -66,26 +66,6 @@ public class WarmFlow implements Serializable {
     private String logicNotDeleteValue = "0";
 
     /**
-     * 数据填充处理类路径
-     */
-    private String dataFillHandlerPath;
-
-    /**
-     * 租户模式处理类路径
-     */
-    private String tenantHandlerPath;
-
-    /**
-     * 办理人权限处理器类路径
-     */
-    private String permissionHandlerPath;
-
-    /**
-     * 状态映射器类路径：实例 / 任务 / 协作三维语义 → 宿主编码，未配置时使用内置编码
-     */
-    private String statusMapperPath;
-
-    /**
      * 数据源类型, mybatis模块对orm进一步的封装, 由于各数据库分页语句存在差异,
      * 当配置此参数时, 以此参数结果为基准, 未配置时, 取DataSource中数据源类型,
      * 兜底为mysql数据库
@@ -173,20 +153,20 @@ public class WarmFlow implements Serializable {
     private Long timerLeaseRenewInterval = 20000L;
 
     public void init() {
-        // 设置租户模式
-        FlowEngine.initTenantHandler(this.getTenantHandlerPath());
+        // 设置租户模式：从容器获取 TenantHandler Bean
+        FlowEngine.initTenantHandler();
 
-        // 设置数据填充处理类
-        FlowEngine.initDataFillHandler(this.getDataFillHandlerPath());
+        // 设置数据填充处理类：从容器获取 DataFillHandler Bean，否则使用默认实现
+        FlowEngine.initDataFillHandler();
 
-        // 设置办理人权限处理类
-        FlowEngine.initPermissionHandler(this.getPermissionHandlerPath());
+        // 设置办理人权限处理类：从容器获取 PermissionHandler Bean
+        FlowEngine.initPermissionHandler();
 
         // 设置全局监听器：按 SPI/Bean 方式从容器获取（业务方实现 GlobalListener 并注册为 Bean）
         FlowEngine.initGlobalListener();
 
-        // 设置状态映射器
-        FlowEngine.initStatusMapper(this.getStatusMapperPath());
+        // 设置状态映射器：从容器获取 StatusMapper Bean，否则使用默认实现
+        FlowEngine.initStatusMapper();
 
         // 打印banner图
         printBanner();

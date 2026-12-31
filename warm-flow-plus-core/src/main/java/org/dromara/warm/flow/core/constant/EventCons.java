@@ -56,6 +56,27 @@ public class EventCons {
      */
     public static final String ERROR_BOUNDARY_MESSAGE = "错误边界事件中断";
 
+    /**
+     * 等待记录分类：普通事件等待（旧记录 {@code wait_kind IS NULL} 等价于该分类）。
+     */
+    public static final String WAIT_KIND_EVENT = "EVENT";
+
+    /**
+     * 子流程终态结果：正常完成通过。
+     */
+    public static final String RESULT_PASS = "PASS";
+
+    /**
+     * 子流程终态结果：业务错误。
+     */
+    public static final String RESULT_ERROR = "ERROR";
+
+    /**
+     * 子流程终态结果：父调用节点定时边界超时。
+     */
+    public static final String RESULT_TIMEOUT = "TIMEOUT";
+
+
     private EventCons() {
     }
 }

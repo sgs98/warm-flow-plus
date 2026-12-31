@@ -18,6 +18,7 @@ package org.dromara.warm.flow.core.service;
 import org.dromara.warm.flow.core.dto.PathWayData;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 流程图绘制Service接口
@@ -49,4 +50,47 @@ public interface ChartService {
      * @param modelValue 流程模型
      */
     List<String> getChartRgb(String modelValue);
+
+    /**
+     * 进入新的内置子流程 invocation 时重置容器内部成员节点与连线的运行状态，保留根图进度。
+     *
+     * @param defJson           当前流程图元数据 JSON
+     * @param containerNodeCode 容器节点编码
+     * @param memberNodeCodes   容器内部成员节点编码集合
+     * @return 重置后的流程图元数据 JSON
+     */
+    default String enterEmbeddedScope(String defJson, String containerNodeCode, List<String> memberNodeCodes) {
+        return defJson;
+    }
+
+    /**
+     * 重置流程图中全部内置子流程内部节点及内部连线的运行状态为未完成，保留根图进度。
+     *
+     * @param defJson 当前流程图元数据 JSON
+     * @return 重置后的流程图元数据 JSON
+     */
+    default String resetSubProcessScopes(String defJson) {
+        return defJson;
+    }
+
+    /**
+     * 按指定执行作用域 ID 动态生成该轮 invocation 的运行着色视图，不修改持久化 def_json。
+     *
+     * @param instanceId  流程实例主键
+     * @param executionId 执行作用域主键；为空时按隐式根 execution_id IS NULL 查询
+     * @return 该 invocation 的运行图 JSON
+     */
+    default String chartMetadataByExecution(Long instanceId, Long executionId) {
+        throw new UnsupportedOperationException("当前 ChartService 未实现按执行作用域查看运行图");
+    }
+
+    /**
+     * 运行图附加的 invocation 摘要元数据（供前端切换查看历史/并行作用域）。
+     *
+     * @param instanceId 流程实例主键
+     * @return invocation 摘要列表
+     */
+    default List<Map<String, Object>> executions(Long instanceId) {
+        return List.of();
+    }
 }

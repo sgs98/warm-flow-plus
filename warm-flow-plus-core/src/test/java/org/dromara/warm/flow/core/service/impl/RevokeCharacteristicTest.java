@@ -1,14 +1,22 @@
 package org.dromara.warm.flow.core.service.impl;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.capability.FlowCapability;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
+import org.dromara.warm.flow.core.config.WarmFlow;
 import org.dromara.warm.flow.core.constant.ExceptionCons;
+import org.dromara.warm.flow.core.constant.FlowCons;
+import org.dromara.warm.flow.core.entity.ExecutionScope;
 import org.dromara.warm.flow.core.entity.Instance;
 import org.dromara.warm.flow.core.entity.Task;
-import org.dromara.warm.flow.core.enums.SkipType;
+import org.dromara.warm.flow.core.entity.RootEntity;
 import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.test.FlowTestHarness;
 import org.dromara.warm.flow.core.test.TestFlows;
 import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
+
+import java.util.Date;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +79,50 @@ class RevokeCharacteristicTest {
         FlowException ex = assertThrows(FlowException.class,
                 () -> FlowEngine.taskService().revoke(instance.getId(), TestFlows.context(TestFlows.HANDLER)));
         assertEquals(ExceptionCons.FLOW_FINISH, ex.getMessage());
+    }
+
+    @Test
+    void revokeAbortsBeforeWritingWhenRootScopeCannotBeReconfigured() {
+        enableSubProcess();
+        Instance instance = TestFlows.start("revokeScopeRace", "biz-revoke-scope-race");
+        ExecutionScope root = harness.executionScopeDao.selectByInstanceId(instance.getId()).get(0);
+        assertEquals(FlowCons.EXECUTION_TYPE_ROOT, root.getExecutionType());
+        harness.executionScopeDao.beforeEnterReconfiguring(() -> {
+            ExecutionScope current = harness.executionScopeDao.selectById(root.getId());
+            assertTrue(harness.executionScopeDao.transitionStatus(root.getId(), FlowCons.EXEC_STATUS_ACTIVE,
+                FlowCons.EXEC_STATUS_COMPLETING, current.getVersion(), new Date()));
+        });
+        assertRevokeLeavesSnapshotUnchanged(instance);
+    }
+
+    private void assertRevokeLeavesSnapshotUnchanged(Instance instance) {
+        List<Long> taskIds = ids(harness.taskDao.all());
+        List<Long> userIds = ids(harness.userDao.all());
+        List<Long> historyIds = ids(harness.hisTaskDao.all());
+        List<Long> waitIds = ids(harness.eventWaitDao.all());
+        String nodeCode = harness.insDao.raw(instance.getId()).getNodeCode();
+
+        assertThrows(FlowException.class,
+            () -> FlowEngine.taskService().revoke(instance.getId(), TestFlows.context(TestFlows.HANDLER)));
+
+        assertEquals(taskIds, ids(harness.taskDao.all()), "失败撤回应保留原待办");
+        assertEquals(userIds, ids(harness.userDao.all()), "失败撤回应保留原办理人");
+        assertEquals(historyIds, ids(harness.hisTaskDao.all()), "失败撤回不得写历史");
+        assertEquals(waitIds, ids(harness.eventWaitDao.all()), "失败撤回不得清理事件等待");
+        assertEquals(nodeCode, harness.insDao.raw(instance.getId()).getNodeCode(), "失败撤回不得更新实例位置");
+        assertEquals(FlowCons.EXEC_STATUS_COMPLETING,
+            harness.executionScopeDao.selectByInstanceId(instance.getId()).get(0).getStatus());
+    }
+
+    private static List<Long> ids(List<? extends RootEntity> entities) {
+        return entities.stream().map(RootEntity::getId).sorted().toList();
+    }
+
+    private void enableSubProcess() {
+        WarmFlow config = new WarmFlow();
+        FlowEngine.setFlowConfig(config);
+        FlowCapabilityRegistry.registerAll(FlowCapability.SUB_PROCESS_STORAGE_V1,
+            FlowCapability.FLOW_MUTATION_TX_V1, FlowCapability.SUB_PROCESS_RUNTIME_V1);
     }
 
     @Test

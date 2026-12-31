@@ -39,14 +39,14 @@ class WorkflowContextPermissionSkipCharacteristicTest {
         harness = new FlowTestHarness();
         permissionHandler = new CountingPermissionHandler();
         harness.register(PermissionHandler.class, permissionHandler);
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
     }
 
     @AfterEach
     void tearDown() {
         harness.close();
         // 清掉测试注入的处理器，避免影响其它测试类
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
     }
 
     @Test
@@ -104,7 +104,7 @@ class WorkflowContextPermissionSkipCharacteristicTest {
     void ignorePermissionWithoutLoginUserFallsBackToSystemHandler() {
         permissionHandler = new CountingPermissionHandler((String) null);
         harness.register(PermissionHandler.class, permissionHandler);
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
         OperatorContext operator = new OperatorContext();
         operator.setIgnorePermission(true);
 
@@ -132,7 +132,7 @@ class WorkflowContextPermissionSkipCharacteristicTest {
         IllegalStateException notLogin = new IllegalStateException("未登录");
         permissionHandler = new CountingPermissionHandler(notLogin);
         harness.register(PermissionHandler.class, permissionHandler);
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
         OperatorContext operator = new OperatorContext();
         operator.setIgnorePermission(true);
 
@@ -148,7 +148,7 @@ class WorkflowContextPermissionSkipCharacteristicTest {
         IllegalStateException notLogin = new IllegalStateException("未登录");
         permissionHandler = new CountingPermissionHandler(notLogin);
         harness.register(PermissionHandler.class, permissionHandler);
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
 
         IllegalStateException thrown = assertThrows(IllegalStateException.class,
             () -> WorkflowContextMapper.toContext(command(new OperatorContext())));

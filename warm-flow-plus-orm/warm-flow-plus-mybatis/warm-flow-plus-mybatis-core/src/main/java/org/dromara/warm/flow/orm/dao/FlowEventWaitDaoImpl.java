@@ -142,6 +142,31 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
         return getMapper().cancelByDefinitionId(definitionId, now, notDeleteValue());
     }
 
+
+
+
+    @Override
+    public List<EventWait> selectByScope(Long instanceId, Long executionId, String waitKind) {
+        return asEventWaits(getMapper().selectByScope(instanceId, executionId, waitKind,
+            TenantDeleteUtil.getEntity(newEntity())));
+    }
+
+
+    @Override
+    public int cancelByExecutionId(Long instanceId, Long executionId, Date now, Long excludedWaitId) {
+        return getMapper().cancelByExecutionId(instanceId, executionId, now, excludedWaitId, notDeleteValue());
+    }
+
+
+
+
+
+
+
+
+
+
+
     @Override
     public Page<EventWait> selectPageByQuery(EventWaitQuery query, Page<EventWait> page) {
         EventWaitQuery condition = prepare(query);

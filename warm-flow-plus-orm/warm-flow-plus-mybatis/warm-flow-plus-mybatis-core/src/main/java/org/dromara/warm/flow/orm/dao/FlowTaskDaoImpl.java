@@ -62,4 +62,9 @@ public class FlowTaskDaoImpl extends WarmDaoImpl<FlowTask> implements FlowTaskDa
     public List<FlowTask> getByInsIdAndNodeCodes(Long instanceId, List<String> nodeCodes) {
         return getMapper().getByInsIdAndNodeCodes(instanceId, nodeCodes, TenantDeleteUtil.getEntity(newEntity()));
     }
+
+    @Override
+    public List<FlowTask> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        return getMapper().selectByScope(instanceId, executionId, nodeCodes, TenantDeleteUtil.getEntity(newEntity()));
+    }
 }

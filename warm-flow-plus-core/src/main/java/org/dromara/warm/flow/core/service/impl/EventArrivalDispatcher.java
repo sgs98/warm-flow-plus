@@ -2,12 +2,15 @@ package org.dromara.warm.flow.core.service.impl;
 
 import org.dromara.warm.flow.core.FlowEngine;
 import org.dromara.warm.flow.core.constant.EventCons;
+import org.dromara.warm.flow.core.constant.FlowCons;
 import org.dromara.warm.flow.core.constant.ExceptionCons;
 import org.dromara.warm.flow.core.dto.PathWayData;
 import org.dromara.warm.flow.core.entity.*;
 import org.dromara.warm.flow.core.enums.*;
 import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.service.event.EventConfig;
+import org.dromara.warm.flow.core.service.subprocess.EmbeddedSubProcessConfig;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
 import org.dromara.warm.flow.core.service.event.EventMessage;
 import org.dromara.warm.flow.core.service.event.EventPublisher;
 import org.dromara.warm.flow.core.timer.EventWaitProcessor;
@@ -64,11 +67,32 @@ final class EventArrivalDispatcher {
 
     private static ArrivalPlan prepare(FlowExecution execution, List<Node> nodes, String skipType
         , boolean replacingWaits) {
+        return prepareScoped(execution, nodes, skipType, 0, replacingWaits, execution.executionId());
+    }
+
+    /**
+     * 以指定执行作用域构造到达计划（供内置子流程进入/内部递归与父作用域恢复复用）。
+     */
+    static ArrivalPlan prepareScoped(FlowExecution execution, List<Node> nodes, String skipType, Long executionId) {
+        return prepareScoped(execution, nodes, skipType, 0, false, executionId);
+    }
+
+    private static ArrivalPlan prepareScoped(FlowExecution execution, List<Node> nodes, String skipType, int depth
+        , boolean replacingWaits, Long executionId) {
+        ExecutionScopeCoordinator.resetPending();
         ArrivalPlan plan = new ArrivalPlan();
-        prepare(execution, nodes, skipType, 0, plan, replacingWaits);
+        prepare(execution, nodes, skipType, depth, plan, replacingWaits, executionId);
         plan.resolveGroupUsers(execution.loadCombineNoDef().getAllNodes());
         plan.validateCommitActions();
         return plan;
+    }
+
+    /**
+     * 向已有到达计划递归追加指定作用域的内部节点计划，不重复执行组签/发布预检。
+     */
+    static void prepareScoped(FlowExecution execution, List<Node> nodes, String skipType, int depth,
+                              ArrivalPlan plan, Long executionId) {
+        prepare(execution, nodes, skipType, depth, plan, false, executionId);
     }
 
     /**
@@ -78,33 +102,90 @@ final class EventArrivalDispatcher {
         plan.commit();
     }
 
+    /**
+     * 丢弃本批中因同批内部终止 / 根结束导致所属作用域已非 ACTIVE 的待办，避免落库僵尸任务。
+     *
+     * @param tasks 本批尚未落库的待办列表
+     */
+    static void discardTasksInInactiveScopes(List<Task> tasks) {
+        discardTasksInInactiveScopes(tasks, null);
+    }
+
+    /**
+     * 丢弃本批中因同批内部终止 / 根结束导致所属作用域已非 ACTIVE 的待办，并同步过滤目标节点列表。
+     *
+     * @param tasks     本批尚未落库的待办列表
+     * @param nextNodes 本次到达的目标节点列表，可为空
+     */
+    static void discardTasksInInactiveScopes(List<Task> tasks, List<Node> nextNodes) {
+        if (CollUtil.isEmpty(tasks) || FlowEngine.executionScopeService() == null) {
+            return;
+        }
+        Set<String> discardedNodeCodes = new HashSet<>();
+        tasks.removeIf(task -> {
+            Long scopeId = task.getExecutionId();
+            if (scopeId == null) {
+                return false;
+            }
+            ExecutionScope scope = FlowEngine.executionScopeService().getById(scopeId);
+            boolean discard = scope == null || !FlowCons.EXEC_STATUS_ACTIVE.equals(scope.getStatus());
+            if (discard) {
+                discardedNodeCodes.add(task.getNodeCode());
+            }
+            return discard;
+        });
+        if (nextNodes == null || discardedNodeCodes.isEmpty()) {
+            return;
+        }
+        Set<String> keptNodeCodes = new HashSet<>();
+        for (Task task : tasks) {
+            keptNodeCodes.add(task.getNodeCode());
+        }
+        nextNodes.removeIf(node -> node != null && discardedNodeCodes.contains(node.getNodeCode())
+            && !keptNodeCodes.contains(node.getNodeCode()));
+    }
+
     private static void prepare(FlowExecution execution, List<Node> nodes, String skipType, int depth
-        , ArrivalPlan plan, boolean replacingWaits) {
+        , ArrivalPlan plan, boolean replacingWaits, Long executionId) {
         if (CollUtil.isEmpty(nodes)) {
             return;
         }
         AssertUtil.isTrue(depth > MAX_DISPATCH_DEPTH, ExceptionCons.SERVICE_TASK_LOOP_LIMIT);
         for (Node node : nodes) {
             execution.applyNodeDefaults(node);
-            if (StringUtils.isNotEmpty(node.getEventType())) {
-                prepareEventNode(execution, node, skipType, depth, plan, replacingWaits);
+            if (EmbeddedSubProcessConfig.isDeclared(node)) {
+                if (!FlowCapabilityRegistry.isSubProcessReady()) {
+                    throw new FlowException("[" + node.getNodeCode() + "]内置子流程能力未就绪");
+                }
+                EmbeddedSubProcessPropagator.prepareContainer(execution, node, skipType, depth, plan, executionId);
+            } else if (StringUtils.isNotEmpty(node.getEventType())) {
+                prepareEventNode(execution, node, skipType, depth, plan, replacingWaits, executionId);
+            } else if (StringUtils.isNotEmpty(node.getScopeNodeCode()) && NodeType.isEnd(node.getNodeType())) {
+                EmbeddedSubProcessPropagator.prepareInternalEnd(execution, node, executionId, plan);
             } else {
+                if (NodeType.isEnd(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode())) {
+                    if (executionId != null) {
+                        EmbeddedSubProcessPropagator.prepareRootEnd(execution, node, executionId, plan);
+                        continue;
+                    }
+                }
                 Task task = FlowEngine.taskService().addTask(node, execution.instance
                     , execution.definition, execution.intent, skipType);
+                task.setExecutionId(executionId);
                 plan.addTask(task);
-                plan.deferCommit(() -> registerBoundaryWaits(execution, node, task));
+                plan.deferCommit(() -> registerBoundaryWaits(execution, node, task, executionId));
             }
         }
     }
 
     private static void prepareEventNode(FlowExecution execution, Node node, String skipType, int depth
-        , ArrivalPlan plan, boolean replacingWaits) {
+        , ArrivalPlan plan, boolean replacingWaits, Long executionId) {
         String eventType = node.getEventType();
         if (EventType.isCatch(eventType)) {
-            if (!plan.addCatchNode(execution.instance.getId(), node.getNodeCode())) {
+            if (!plan.addCatchNode(execution.instance.getId(), executionId, node.getNodeCode())) {
                 return;
             }
-            EventWait wait = prepareCatchWait(execution, node, skipType, replacingWaits);
+            EventWait wait = prepareCatchWait(execution, node, skipType, replacingWaits, executionId);
             if (wait != null) {
                 plan.deferCommit(() -> ListenerUtil.executeStart(execution.contextListener(null, node
                     , Collections.emptyList(), Collections.emptyList())));
@@ -123,6 +204,15 @@ final class EventArrivalDispatcher {
                 plan.deferCommit(() -> publishMessage(execution, node));
             }
             if (EventType.TERMINATE_END.getValue().equals(eventType)) {
+                if (StringUtils.isNotEmpty(node.getScopeNodeCode())) {
+                    // 内置子流程内部终止结束：只终结当前 EMBEDDED execution，不终止根实例
+                    if (executionId == null) {
+                        throw new FlowException("[" + node.getNodeCode() + "]内部终止结束缺少执行作用域");
+                    }
+                    plan.deferCommit(() -> EmbeddedSubProcessPropagator.handleInternalTerminate(
+                        execution, node, executionId));
+                    return;
+                }
                 plan.deferCommit(() -> {
                     FlowEngine.eventWaitService().cancelByInstanceIds(List.of(execution.instance.getId()));
                     execution.intent.setFlowStatus(
@@ -136,7 +226,7 @@ final class EventArrivalDispatcher {
             List<Node> exitNodes = resolveExit(execution, node, exitPathWay);
             exitPathWay.getTargetNodes().addAll(exitNodes);
             execution.instance.setDefJson(FlowEngine.chartService().skipMetadata(exitPathWay));
-            prepare(execution, exitNodes, skipType, depth + 1, plan, replacingWaits);
+            prepare(execution, exitNodes, skipType, depth + 1, plan, replacingWaits, executionId);
             return;
         }
         throw new IllegalStateException("[" + node.getNodeCode() + "]"
@@ -144,11 +234,12 @@ final class EventArrivalDispatcher {
     }
 
     private static EventWait prepareCatchWait(FlowExecution execution, Node node, String skipType
-        , boolean replacingWaits) {
+        , boolean replacingWaits, Long executionId) {
         Long currentWaitId = EventWaitProcessor.currentWaitId();
         boolean exists = !replacingWaits && FlowEngine.eventWaitService()
             .getActiveByInstanceId(execution.instance.getId()).stream()
             .anyMatch(wait -> node.getNodeCode().equals(wait.getNodeCode())
+                && Objects.equals(wait.getExecutionId(), executionId)
                 && !Objects.equals(currentWaitId, wait.getId()));
         if (exists) {
             log.info("实例 {} 节点 {} 已存在等待记录，跳过重复到达", execution.instance.getId(), node.getNodeCode());
@@ -162,6 +253,8 @@ final class EventArrivalDispatcher {
         EventConfig config = EventConfig.parse(node.getNodeConfig());
         wait.setDefinitionId(instance.getDefinitionId())
             .setInstanceId(instance.getId())
+            .setExecutionId(executionId)
+            .setWaitKind(EventCons.WAIT_KIND_EVENT)
             .setNodeCode(node.getNodeCode())
             .setEventType(eventType)
             .setEventName(node.getEventName())
@@ -252,6 +345,10 @@ final class EventArrivalDispatcher {
      * 任务创建后注册附着在该任务节点上的定时 / 消息边界事件等待。
      */
     static void registerBoundaryWaits(FlowExecution execution, Node taskNode, Task task) {
+        registerBoundaryWaits(execution, taskNode, task, task == null ? null : task.getExecutionId());
+    }
+
+    static void registerBoundaryWaits(FlowExecution execution, Node taskNode, Task task, Long executionId) {
         List<Node> boundaries = StreamUtils.filter(execution.loadCombineNoDef().getAllNodes()
             , node -> EventType.isBoundary(node.getEventType())
                 && taskNode.getNodeCode().equals(node.getAttachedToNodeCode()));
@@ -265,6 +362,8 @@ final class EventArrivalDispatcher {
             FlowEngine.dataFillHandler().idFill(wait);
             wait.setDefinitionId(execution.instance.getDefinitionId())
                 .setInstanceId(execution.instance.getId())
+                .setExecutionId(executionId)
+                .setWaitKind(EventCons.WAIT_KIND_EVENT)
                 .setNodeCode(boundary.getNodeCode())
                 .setEventType(boundary.getEventType())
                 .setEventName(boundary.getEventName())

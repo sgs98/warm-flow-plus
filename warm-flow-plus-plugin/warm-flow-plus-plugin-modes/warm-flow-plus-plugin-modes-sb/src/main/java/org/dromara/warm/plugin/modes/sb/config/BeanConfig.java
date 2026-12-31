@@ -22,6 +22,7 @@ import org.dromara.warm.flow.core.service.ChartService;
 import org.dromara.warm.flow.core.service.impl.ChartServiceImpl;
 import org.dromara.warm.flow.core.service.impl.EventRuntimeHandler;
 import org.dromara.warm.flow.core.timer.EventTaskHandler;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.ExpressionUtil;
 import org.dromara.warm.plugin.modes.sb.expression.*;
 import org.dromara.warm.plugin.modes.sb.helper.ExpressionBeanScanner;
@@ -57,7 +58,7 @@ public class BeanConfig {
      * 使用方自定义 EventTaskHandler bean 时本 bean 自动让位。
      */
     @Bean
-    @ConditionalOnMissingBean(EventTaskHandler.class)
+    @ConditionalOnMissingBean({EventTaskHandler.class, FlowMutationExecutor.class})
     public EventTaskHandler eventRuntimeHandler() {
         return new EventRuntimeHandler();
     }

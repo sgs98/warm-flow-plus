@@ -176,4 +176,9 @@ public class FlowHisTask implements HisTask {
      */
     private String formPath;
 
+    /**
+     * 所属执行作用域ID
+     */
+    private Long executionId;
+
 }

@@ -1,3 +1,4 @@
+import {layoutMimicContainers, resetEdgeTextPositions} from '../../common/js/relayout.js';
 import {isGateWay} from "@/components/design/common/js/tool.js";
 
 const OFFSET_X = 150;
@@ -8,7 +9,7 @@ function isCardNode(nodeType) {
   return nodeType === 'between' || nodeType === 'service';
 }
 
-function addNode(lf, nodeType, x, y, name, properties) {
+function addNode(lf, nodeType, x, y, name, properties, id) {
   let text = null;
   if (name) {
     text = {
@@ -22,6 +23,9 @@ function addNode(lf, nodeType, x, y, name, properties) {
     x: x,
     y: y,
     text: text,
+  }
+  if (id) {
+    nodeConfig.id = id
   }
   // 事件节点等需要初始属性时透传；普通节点不写 properties，保持原有节点结构
   if (properties) {
@@ -39,8 +43,9 @@ function addEdge(lf, nodeType, sourceNodeId, targetNodeId, pointsList) {
   });
 }
 
-function addEdgeAll(lf, nodeType, sourceNodeId, targetNodeId, properties, text, pointsList) {
+function addEdgeAll(lf, nodeType, sourceNodeId, targetNodeId, properties, text, pointsList, id) {
   return lf.addEdge({
+    id,
     type: nodeType,
     sourceNodeId: sourceNodeId,
     targetNodeId: targetNodeId,
@@ -86,18 +91,18 @@ function deleteAndAddEdge(sourceNode, nodes, edges, lf, edgeMap = new Map()
           {x: sourceNode.x + sourceNode.properties.width / 2, y: sourceNode.y},
           {x: targetNode.x, y: sourceNode.y},
           {x: targetNode.x, y: targetNode.y - targetNode.properties.height / 2},
-        ]);
+        ], edge.id);
       } else if (targetNode.x < sourceNode.x) {
         addEdgeAll(lf, "skip", sourceNode.id, edge.targetNodeId, edge.properties, edge.text, [
           {x: sourceNode.x - sourceNode.properties.width / 2, y: sourceNode.y},
           {x: targetNode.x, y: sourceNode.y},
           {x: targetNode.x, y: targetNode.y - targetNode.properties.height / 2},
-        ]);
+        ], edge.id);
       } else {
         addEdgeAll(lf, "skip", sourceNode.id, edge.targetNodeId, edge.properties, edge.text, [
           {x: sourceNode.x, y: sourceNode.y + sourceNode.properties.height / 2},
           {x: targetNode.x, y: targetNode.y - targetNode.properties.height / 2},
-        ]);
+        ], edge.id);
       }
 
       edgeMap.set(edge.sourceNodeId + ":" + edge.targetNodeId, edge);
@@ -119,19 +124,19 @@ function deleteAndAddEdge(sourceNode, nodes, edges, lf, edgeMap = new Map()
         {x: sourceNode.x, y: sourceNode.y + sourceNode.properties.height / 2},
         {x: sourceNode.x, y: targetNode.y},
         {x: targetNode.x - targetNode.properties.width / 2, y: targetNode.y}
-      ]);
+      ], edge.id);
     } else if (targetNode.x < sourceNode.x) {
       addEdgeAll(lf, "skip", sourceNode.id, edge.targetNodeId, edge.properties, edge.text, [
         {x: sourceNode.x, y: sourceNode.y + sourceNode.properties.height / 2},
         {x: sourceNode.x, y: targetNode.y},
         {x: targetNode.x + targetNode.properties.width / 2, y: targetNode.y}
-      ]);
+      ], edge.id);
     } else {
       edgeMap.set(edge.sourceNodeId + ":" + edge.targetNodeId, edge);
       addEdgeAll(lf, "skip", sourceNode.id, edge.targetNodeId, edge.properties, edge.text, [
         {x: sourceNode.x, y: sourceNode.y + sourceNode.properties.height / 2},
         {x: targetNode.x, y: targetNode.y - targetNode.properties.height / 2}
-      ]);
+      ], edge.id);
     }
 
     // 带着 visitedNodes 递归
@@ -181,15 +186,43 @@ function isBoundaryEventNode(node) {
     && ['TIMER_BOUNDARY', 'MESSAGE_BOUNDARY', 'ERROR_BOUNDARY'].includes(eventType)
 }
 
-export function updateEdges(lf) {
-  const nodes = lf.getGraphData().nodes;
-  const startNode = nodes.find(node => node.type === "start")
-  // 画布没有开始节点（结构不完整 / 刚清空）时无法按拓扑重建连线，直接跳过
-  if (!startNode) {
-    return;
+// 折叠只影响模型可见性，getGraphData 仍包含全部节点与内部边。
+export function renderMimicGraph(lf, graph, collapsed, initial = false) {
+  const hidden = layoutMimicContainers(graph, collapsed)
+  if (initial) lf.render(graph)
+  else lf.graphModel.graphDataToModel(graph)
+  for (const node of graph.nodes) {
+    const model = lf.getNodeModelById(node.id)
+    model.setZIndex(node.zIndex ?? 1)
+    model.visible = !hidden.has(node.id)
   }
+  updateEdges(lf)
+  for (const edge of lf.graphModel.edges) {
+    edge.visible = !hidden.has(edge.sourceNodeId) && !hidden.has(edge.targetNodeId)
+  }
+  resetEdgeTextPositions(lf, true)
+}
 
-  const edges = lf.getGraphData().edges;
+export function updateEdges(lf) {
+  const { nodes, edges } = lf.getGraphData()
+  const scopes = new Map()
+  const scopeById = new Map()
+  for (const node of nodes) {
+    const scope = node.properties?.scopeNodeCode || ''
+    scopeById.set(node.id, scope)
+    if (!scopes.has(scope)) scopes.set(scope, { nodes: [], edges: [] })
+    scopes.get(scope).nodes.push(node)
+  }
+  for (const edge of edges) {
+    const scope = scopeById.get(edge.sourceNodeId)
+    if (scope === scopeById.get(edge.targetNodeId)) scopes.get(scope)?.edges.push(edge)
+  }
+  for (const group of scopes.values()) updateScopeEdges(lf, group)
+}
+
+function updateScopeEdges(lf, { nodes, edges }) {
+  const startNode = nodes.find(node => node.type === 'start')
+  if (!startNode) return
   const isRejectEdge = edge => edge.properties?.skipType === 'REJECT' || edge.skipType === 'REJECT';
   const forwardEdges = edges.filter(edge => !isRejectEdge(edge));
   const rejectEdges = edges.filter(isRejectEdge);
@@ -239,7 +272,7 @@ function routeRejectEdges(lf, nodes, rejectEdges) {
       { x: channelX, y: source.y },
       { x: channelX, y: target.y },
       { x: targetX, y: target.y },
-    ]);
+    ], edge.id);
   });
 }
 
@@ -673,4 +706,37 @@ function getLeftmostNode(nodes) {
   return nodes.reduce((leftmost, current) => {
     return (current.x < leftmost.x ? current : leftmost);
   }, nodes[0]);
+}
+
+/** 生成不与现有节点编码冲突的唯一编码 */
+export const genUniqueNodeCode = (prefix, nodes = []) => {
+  const used = new Set(nodes.map(node => node.id || node.nodeCode))
+  let index = 1
+  let code = `${prefix}_${index}`
+  while (used.has(code) || used.has(`${code}_start`) || used.has(`${code}_end`) || used.has(`${code}_approve`)) {
+    index++
+    code = `${prefix}_${index}`
+  }
+  return code
+}
+
+/** 在边中间插入容器节点；子流程配置与内部节点由设计器统一工厂（configureEmbeddedContainer）写入 */
+export const addEmbeddedSubProcessNode = (lf, edge, containerCode, name = '内置子流程') => {
+  const nodes = lf.getGraphData().nodes
+  const sourceNode = nodes.find(node => node.id === edge.sourceNodeId)
+  const targetNode = nodes.find(node => node.id === edge.targetNodeId)
+  if (!sourceNode || !targetNode) return null
+  const properties = {
+    collaborativeWay: '1',
+    nodeRatio: '0',
+    cooperateType: 'parallel'
+  }
+  const container = addNode(lf, 'between', sourceNode.x, getMoveY(sourceNode, 'between'), name, properties, containerCode)
+  const containerId = container?.id || containerCode
+  addEdge(lf, 'skip', sourceNode.id, containerId)
+  lf.deleteEdge(edge.id)
+  addEdgeAll(lf, 'skip', containerId, targetNode.id, edge.properties)
+  recursivelyMoveNodes(lf, container)
+  updateEdges(lf)
+  return { id: containerId }
 }

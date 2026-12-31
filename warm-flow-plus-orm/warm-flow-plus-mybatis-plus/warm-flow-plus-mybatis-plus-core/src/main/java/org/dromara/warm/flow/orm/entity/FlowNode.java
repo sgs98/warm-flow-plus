@@ -164,4 +164,9 @@ public class FlowNode implements Node {
      */
     private Boolean interrupting;
 
+    /**
+     * 直接所属的内置子流程容器节点编码
+     */
+    private String scopeNodeCode;
+
 }

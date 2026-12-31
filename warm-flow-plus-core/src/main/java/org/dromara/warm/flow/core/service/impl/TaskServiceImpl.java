@@ -27,6 +27,7 @@ import org.dromara.warm.flow.core.orm.service.impl.WarmServiceImpl;
 import org.dromara.warm.flow.core.service.TaskService;
 import org.dromara.warm.flow.core.spi.Listener;
 import org.dromara.warm.flow.core.spi.ListenerVariable;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.*;
 import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
 import org.slf4j.Logger;
@@ -91,9 +92,10 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
     @Override
     public Instance execute(Long taskId, WorkflowContext context, String skipType) {
         AssertUtil.isNull(taskId, ExceptionCons.NULL_TASK_ID);
-        FlowExecution execution = getAndCheck(taskId, context, FlowOp.EXECUTE);
-        return new FlowExecuteChain(this, cooperationHandler, historyHandler, pathResolver, skipType)
-            .pipeline().run(execution);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> new FlowExecuteChain(this, cooperationHandler
+                , historyHandler, pathResolver, skipType).pipeline()
+                .run(getAndCheck(taskId, context, FlowOp.EXECUTE)));
     }
 
     /**
@@ -106,8 +108,9 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
     @Override
     public Instance revoke(Long instanceId, WorkflowContext context) {
         AssertUtil.isNull(instanceId, ExceptionCons.NULL_INSTANCE_ID);
-        FlowExecution execution = FlowExecution.loadInstance(instanceId, context);
-        return new FlowRevokeChain(this, instanceId).pipeline().run(execution);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> new FlowRevokeChain(this, instanceId)
+                .pipeline().run(FlowExecution.loadInstance(instanceId, context)));
     }
 
     /**
@@ -120,6 +123,27 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
     @Override
     public Instance terminateByInstanceId(Long instanceId, WorkflowContext context) {
         AssertUtil.isNull(instanceId, ExceptionCons.NULL_INSTANCE_ID);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> terminateByInstanceIdInternal(instanceId, context));
+    }
+
+    private Instance terminateByInstanceIdInternal(Long instanceId, WorkflowContext context) {
+        boolean subProcessTree = isSubProcessCallTree(instanceId);
+        if (subProcessTree && context != null && !context.isIgnore() && !context.isIgnorePermission()) {
+            boolean permitted;
+            if (FlowEngine.permissionHandler() != null) {
+                permitted = FlowEngine.permissionHandler().hasInstanceActionPermission(instanceId,
+                    "TERMINATE", context.getHandler());
+            } else {
+                Instance treeInstance = FlowEngine.insService().getById(instanceId);
+                permitted = treeInstance != null && Objects.equals(treeInstance.getCreateBy(), context.getHandler());
+            }
+            if (!permitted) {
+                throw new FlowException("无流程调用树终止权限");
+            }
+            // 已通过实例动作权限：树内无办理人 owner/call task 继承本次授权，不再做任务级办理人校验
+            context.setIgnorePermission(true);
+        }
         // 获取待办任务
         List<Task> taskList = FlowEngine.taskService().getByInsId(instanceId);
         if (CollUtil.isEmpty(taskList)) {
@@ -140,7 +164,15 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
      * @param context    流程执行上下文
      * @return 终止后的流程实例
      */
-    private Instance terminateWaitingInstance(Long instanceId, WorkflowContext context) {
+    private boolean isSubProcessCallTree(Long instanceId) {
+        if (FlowEngine.executionScopeService() == null) {
+            return false;
+        }
+        return FlowEngine.executionScopeService().listByInstanceId(instanceId).stream()
+            .anyMatch(scope -> FlowCons.EXECUTION_TYPE_EMBEDDED.equals(scope.getExecutionType()));
+    }
+
+    Instance terminateWaitingInstance(Long instanceId, WorkflowContext context) {
         Instance instance = FlowEngine.insService().getById(instanceId);
         AssertUtil.isNull(instance, ExceptionCons.NOT_FOUNT_INSTANCE);
         Node endNode = FlowEngine.nodeService().getEndNode(instance.getDefinitionId());
@@ -155,6 +187,14 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
             .setNodeName(endNode.getNodeName())
             .setUpdateTime(new Date());
         FlowEngine.eventWaitService().cancelByInstanceIds(Collections.singletonList(instanceId));
+        ExecutionScopeCoordinator coordinator = new ExecutionScopeCoordinator();
+        List<org.dromara.warm.flow.core.entity.ExecutionScope> scopes = FlowEngine.executionScopeService() == null
+            ? Collections.emptyList() : FlowEngine.executionScopeService().listByInstanceId(instanceId);
+        for (org.dromara.warm.flow.core.entity.ExecutionScope scope : scopes) {
+            if (scope.getParentExecutionId() == null) {
+                coordinator.cancelTree(scope.getId(), org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_CANCELLED);
+            }
+        }
         FlowEngine.insService().updateById(instance);
         return instance;
     }
@@ -168,7 +208,8 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
      */
     @Override
     public Instance terminateByTaskId(Long taskId, WorkflowContext context) {
-        return terminate(getById(taskId), context);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> terminate(getById(taskId), context));
     }
 
     /**
@@ -252,9 +293,10 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
     public Instance updateHandlers(Long taskId, WorkflowContext context, List<String> addHandlers
         , List<String> removeHandlers, String cooperateType) {
         AssertUtil.isNull(taskId, ExceptionCons.NULL_TASK_ID);
-        FlowExecution execution = getAndCheck(taskId, context, FlowOp.UPDATE_HANDLERS);
-        return new FlowUpdateHandlersChain(this, taskId, addHandlers, removeHandlers, cooperateType)
-            .pipeline().run(execution);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> new FlowUpdateHandlersChain(this, taskId
+                , addHandlers, removeHandlers, cooperateType).pipeline()
+                .run(getAndCheck(taskId, context, FlowOp.UPDATE_HANDLERS)));
     }
 
     /**
@@ -555,9 +597,7 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
      * @param taskList 被否决的待办
      */
     void archiveAndRemoveVetoed(List<Task> taskList) {
-        archiveUndone(taskList, VETOED_MESSAGE);
-        FlowEngine.eventWaitService().cancelByTaskIds(StreamUtils.toList(taskList, Task::getId));
-        removeAndUser(taskList);
+        archiveAndRemoveInvalid(taskList, VETOED_MESSAGE);
     }
 
     /**
@@ -574,6 +614,7 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
             HisTask hisTask = FlowEngine.newHisTask()
                 .setTaskId(task.getId())
                 .setInstanceId(task.getInstanceId())
+                .setExecutionId(task.getExecutionId())
                 .setDefinitionId(task.getDefinitionId())
                 .setNodeCode(task.getNodeCode())
                 .setNodeName(task.getNodeName())
@@ -591,6 +632,23 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
             hisTasks.add(hisTask);
         }
         FlowEngine.hisTaskService().saveBatch(hisTasks);
+    }
+
+    /**
+     * 将一组待办按失效归档进历史，并取消附着等待、删除待办与办理人。
+     * <p>供作用域取消/边界中断等内部清理复用，保证「删除前先留痕」。</p>
+     *
+     * @param taskList 待失效并移除的待办
+     * @param message  失效原因说明
+     */
+    void archiveAndRemoveInvalid(List<Task> taskList, String message) {
+        if (CollUtil.isEmpty(taskList)) {
+            return;
+        }
+        archiveUndone(taskList, message);
+        List<Long> taskIds = StreamUtils.toList(taskList, Task::getId);
+        FlowEngine.eventWaitService().cancelByTaskIds(taskIds);
+        removeAndUser(taskList);
     }
 
     /**
@@ -628,7 +686,8 @@ public class TaskServiceImpl extends WarmServiceImpl<FlowTaskDao<Task>, Task> im
         FlowExecution execution = getAndCheck(taskId, null, FlowOp.LOAD);
 
         ListenerVariable listenerVariable = new ListenerVariable(execution.definition, execution.instance
-            , execution.nowNode, execution.instance.getVariableMap(), execution.task);
+            , execution.nowNode, execution.instance.getVariableMap(), execution.task)
+            .setExecutionId(execution.executionId()).setAttempt(1);
 
         FlowDto flowDto = new FlowDto();
         if (FlowCons.FORM_CUSTOM_Y.equals(execution.nowNode.getFormCustom())) {

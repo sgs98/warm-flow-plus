@@ -98,9 +98,10 @@ public class WarmFlowController {
      * @return ApiResult<DefJson>
      */
     @GetMapping("/query-flow-chart/{id}")
-    public ApiResult<DefJson> queryFlowChart(@PathVariable("id") Long id) {
+    public ApiResult<DefJson> queryFlowChart(@PathVariable("id") Long id,
+                                             @RequestParam(value = "executionId", required = false) Long executionId) {
         DesignerAuth.check();
-        return WarmFlowService.queryFlowChart(id);
+        return WarmFlowService.queryFlowChart(id, executionId);
     }
 
     /**

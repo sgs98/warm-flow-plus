@@ -9,6 +9,7 @@ import org.dromara.warm.flow.core.enums.SkipType;
 import org.dromara.warm.flow.core.enums.UserType;
 import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.service.impl.InstanceRestartCoordinator;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.*;
 import org.dromara.warm.flow.core.utils.page.Page;
 import org.dromara.warm.flow.core.workflow.command.*;
@@ -162,8 +163,10 @@ public class WorkflowServiceImpl implements WorkflowService {
      * 执行终态实例重启的公共逻辑。
      */
     private Instance executeRestart(RestartCommand command) {
-        return InstanceRestartCoordinator.restart(command.getInstanceId(), command.getTargetNodeCode()
-            , command.getHandlers(), WorkflowContextMapper.toContext(command));
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> InstanceRestartCoordinator.restart(
+                command.getInstanceId(), command.getTargetNodeCode(), command.getHandlers()
+                , WorkflowContextMapper.toContext(command)));
     }
 
     /**
@@ -307,6 +310,7 @@ public class WorkflowServiceImpl implements WorkflowService {
         return result("reviveEvent", instanceId == null ? null : FlowEngine.insService().getById(instanceId), null);
     }
 
+
     /**
      * 构造统一门面成功结果，并把实例当前待办转换为稳定的对外视图。
      *
@@ -422,8 +426,19 @@ public class WorkflowServiceImpl implements WorkflowService {
             , UserType.APPROVAL.getKey(), UserType.TRANSFER.getKey(), UserType.DEPUTE.getKey())) {
             handlerMap.computeIfAbsent(user.getAssociated(), key -> new ArrayList<>()).add(user.getProcessedBy());
         }
+        Set<Long> ownerTaskIds = new HashSet<>();
+        if (FlowEngine.executionScopeService() != null) {
+            for (ExecutionScope scope : FlowEngine.executionScopeService().listByInstanceId(instanceId)) {
+                if (scope != null && scope.getOwnerTaskId() != null) {
+                    ownerTaskIds.add(scope.getOwnerTaskId());
+                }
+            }
+        }
         List<WorkflowTaskView> views = new ArrayList<>();
         for (Task task : tasks) {
+            if (ownerTaskIds.contains(task.getId())) {
+                continue;
+            }
             WorkflowTaskView view = new WorkflowTaskView();
             view.setTaskId(task.getId());
             view.setInstanceId(task.getInstanceId());
@@ -432,6 +447,7 @@ public class WorkflowServiceImpl implements WorkflowService {
             view.setNodeType(task.getNodeType());
             view.setTaskStatus(task.getFlowStatus());
             view.setHandlers(handlerMap.get(task.getId()));
+            view.setExecutionId(task.getExecutionId());
             views.add(view);
         }
         return views;

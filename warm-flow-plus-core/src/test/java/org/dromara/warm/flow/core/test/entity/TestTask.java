@@ -35,4 +35,5 @@ public class TestTask implements Task {
     private List<User> userList;
     private String formCustom;
     private String formPath;
+    private Long executionId;
 }

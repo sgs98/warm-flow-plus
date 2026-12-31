@@ -6,7 +6,7 @@
     </div>
     <div class="property-panel-body">
       <component :ref="componentType.name" :is="componentType" v-model="form" :disabled="disabled" :skipConditionShow="skipConditionShow"
-                 v-bind="componentType === between ? { nodeId: objId } : {}"
+                 v-bind="componentType === between ? { nodeId: objId, lf, designModel } : {}"
                  :nodes="panelNodes" :skips="panelSkips" :form-path-list="formPathList" @edit-skip="emit('edit-skip', $event)">
         <template v-slot:[key]="data" v-for="(item, key) in $slots">
           <slot :name="key" v-bind="data || {}"></slot>
@@ -25,7 +25,6 @@ import inclusive from '@/components/design/common/vue/gateway.vue'
 import end from '@/components/design/common/vue/end.vue'
 import skip from '@/components/design/common/vue/skip.vue'
 import service from '@/components/design/common/vue/serviceTask.vue'
-import BaseInfo from "@/components/design/common/vue/baseInfo.vue";
 import { parseRejectReturnNodeConfig } from '@/components/design/common/js/rejectReturn.js';
 
 const { proxy } = getCurrentInstance();
@@ -62,6 +61,11 @@ const props = defineProps({
     default () {
       return null
     }
+  },
+  // 设计器模型（CLASSICS / MIMIC），透传给节点面板区分经典 / 仿钉钉交互
+  designModel: {
+    type: String,
+    default: ''
   },
   disabled: { // 是否禁止
     type: Boolean,
@@ -145,6 +149,16 @@ const title = computed(() => {
     base = '设置服务任务属性'
   } else if (props.node && props.node.type === 'between' && props.node.properties?.eventType) {
     base = '设置事件属性'
+  } else if (props.node && props.node.type === 'between' && props.node.properties?.nodeConfig) {
+    try {
+      const cfg = typeof props.node.properties.nodeConfig === 'object'
+        ? props.node.properties.nodeConfig
+        : JSON.parse(props.node.properties.nodeConfig || '{}')
+      if (cfg && cfg.embeddedSubProcess) base = '设置内置子流程属性'
+      else base = '设置中间属性'
+    } catch (e) {
+      base = '设置中间属性'
+    }
   } else {
     base = '设置中间属性'
   }
@@ -539,6 +553,21 @@ watch(() => [form.value.eventType, form.value.eventName, form.value.attachedToNo
  */
 function commitIdChange () {
   if (!nodeCode.value || !objId.value || nodeCode.value === objId.value) return;
+  // 内置子流程容器编码被内部作用域 / startNodeCode / endNodeCode 引用，创建后不允许修改
+  if (props.node && props.node.type !== 'skip') {
+    try {
+      const raw = props.node.properties?.nodeConfig;
+      const parsed = typeof raw === 'object' ? raw : JSON.parse(raw || '{}');
+      if (parsed && parsed.embeddedSubProcess && typeof parsed.embeddedSubProcess === 'object') {
+        proxy.$modal.msgWarning('内置子流程容器编码创建后不可修改');
+        form.value.nodeCode = objId.value;
+        nodeCode.value = objId.value;
+        return;
+      }
+    } catch (e) {
+      // 非 JSON 配置直接忽略
+    }
+  }
   if (props.node?.type === 'skip') {
     if (!props.lf.getEdgeModelById(nodeCode.value)) {
       props.lf.changeEdgeId(objId.value, nodeCode.value);

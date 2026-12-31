@@ -96,10 +96,12 @@ class LogicDeleteModeTest {
             st.execute("CREATE TABLE flow_node (id bigint primary key, node_code varchar(64),"
                 + " node_name varchar(64), definition_id bigint, node_type int,"
                 + " node_ratio varchar(20), create_time timestamp, update_time timestamp,"
-                + " del_flag char(1) default '0', tenant_id varchar(40))");
+                + " del_flag char(1) default '0', tenant_id varchar(40), scope_node_code varchar(100))");
             st.execute("CREATE TABLE flow_event_wait (id bigint primary key, version int,"
                 + " status varchar(32), lock_owner varchar(64), definition_id bigint,"
-                + " instance_id bigint, del_flag char(1) default '0')");
+                + " instance_id bigint, del_flag char(1) default '0',"
+                + " execution_id bigint, wait_kind varchar(20) default 'EVENT', business_phase varchar(30),"
+                + " result_type varchar(20), related_instance_id bigint, result_data varchar(4000))");
         }
 
         // 逻辑删除工厂：默认配置，MP @TableLogic 生效

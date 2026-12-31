@@ -15,6 +15,7 @@ class SerialModel extends PolygonNodeModel {
       }
     }
     super(data, graphModel)
+    this.resizable = false
     this.points = [
       [25, 0],
       [50, 25],

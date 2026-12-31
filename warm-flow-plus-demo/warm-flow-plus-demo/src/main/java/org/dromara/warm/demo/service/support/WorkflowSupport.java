@@ -32,6 +32,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -264,6 +266,12 @@ public class WorkflowSupport {
      * @param instance 流程实例
      * @return 流程实例信息
      */
+    public static Optional<Task> currentTaskForInstance(Instance instance, List<Task> tasks) {
+        return tasks.stream()
+            .filter(task -> Objects.equals(task.getNodeCode(), instance.getNodeCode()))
+            .min(Comparator.comparing(Task::getId));
+    }
+
     public InstanceVo toInstanceVo(Instance instance) {
         InstanceVo vo = new InstanceVo();
         BeanUtils.copyProperties(instance, vo);
@@ -272,8 +280,7 @@ public class WorkflowSupport {
         vo.setVariables(instance.getVariableMap());
         vo.setFlowStatusKey(instance.getFlowStatus());
         vo.setFlowStatusName(displayInstanceStatus(instance.getFlowStatus()));
-        FlowEngine.taskService().getByInsId(instance.getId()).stream()
-            .min(Comparator.comparing(Task::getId))
+        currentTaskForInstance(instance, FlowEngine.taskService().getByInsId(instance.getId()))
             .ifPresent(task -> {
                 vo.setTaskId(task.getId());
                 vo.setTaskStatusKey(task.getFlowStatus());

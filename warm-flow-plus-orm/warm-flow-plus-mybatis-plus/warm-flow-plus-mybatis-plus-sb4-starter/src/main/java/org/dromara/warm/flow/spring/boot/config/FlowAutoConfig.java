@@ -16,14 +16,18 @@
 package org.dromara.warm.flow.spring.boot.config;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.capability.FlowCapability;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
 import org.dromara.warm.flow.core.config.WarmFlow;
+import org.dromara.warm.flow.core.invoker.FrameInvoker;
+import org.dromara.warm.flow.core.spi.TenantHandler;
 import org.dromara.warm.flow.core.orm.dao.*;
 import org.dromara.warm.flow.core.service.*;
 import org.dromara.warm.flow.core.service.impl.*;
 import org.dromara.warm.flow.core.timer.EventTaskHandler;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.IdUtils;
 import org.dromara.warm.flow.core.workflow.WorkflowService;
-import org.dromara.warm.flow.core.workflow.WorkflowServiceImpl;
 import org.dromara.warm.flow.orm.dao.*;
 import org.dromara.warm.flow.orm.entity.*;
 import org.dromara.warm.flow.orm.handler.WarmFlowPostInitTableInfoHandler;
@@ -31,6 +35,8 @@ import org.dromara.warm.plugin.modes.sb.config.WarmFlowProperties;
 import org.dromara.warm.flow.orm.keygen.MybatisPlusIdGen;
 import org.dromara.warm.plugin.modes.sb.config.BeanConfig;
 import com.baomidou.mybatisplus.core.handlers.PostInitTableInfoHandler;
+import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -172,6 +178,26 @@ public class FlowAutoConfig extends BeanConfig {
         return new EventWaitServiceImpl().setDao(dao);
     }
 
+    @Bean
+    public FlowExecutionScopeDao executionScopeDao() {
+        return new FlowExecutionScopeDaoImpl();
+    }
+
+    @Bean
+    public ExecutionScopeService executionScopeService(FlowExecutionScopeDao dao) {
+        return new ExecutionScopeServiceImpl().setDao(dao);
+    }
+
+    /**
+     * 存在宿主事务管理器时注册统一流程变更事务执行器（REQUIRED + 死锁整事务重放）。
+     */
+    @Bean
+    @ConditionalOnBean(PlatformTransactionManager.class)
+    @ConditionalOnMissingBean(FlowMutationExecutor.class)
+    public FlowMutationExecutor flowMutationExecutor(PlatformTransactionManager transactionManager) {
+        return new SpringFlowMutationExecutor(transactionManager);
+    }
+
     /**
      * 注册事件运行时默认处理器：定时 / 消息触发后的真实流程推进。
      * <p>
@@ -205,10 +231,33 @@ public class FlowAutoConfig extends BeanConfig {
         FlowEngine.setNewUser(FlowUser::new);
         FlowEngine.setNewForm(FlowForm::new);
         FlowEngine.setNewEventWait(FlowEventWait::new);
+        FlowEngine.setNewExecutionScope(FlowExecutionScope::new);
     }
 
     @Override
     public void after(WarmFlow flowConfig) {
         IdUtils.setInstanceNative(new MybatisPlusIdGen());
+        FlowCapabilityRegistry.register(FlowCapability.SUB_PROCESS_STORAGE_V1);
+        PlatformTransactionManager tm = transactionManager == null ? null : transactionManager.getIfAvailable();
+        // 不支持子流程的宿主仍可运行普通流程；发布或运行子流程时再校验能力。
+        FlowCapabilityRegistry.unregister(FlowCapability.SUB_PROCESS_RUNTIME_V1);
+        if (tm == null) {
+            FlowCapabilityRegistry.unregister(FlowCapability.FLOW_MUTATION_TX_V1);
+            return;
+        }
+        FlowCapabilityRegistry.register(FlowCapability.FLOW_MUTATION_TX_V1);
+        TenantHandler tenantHandler = FlowEngine.tenantHandler();
+        if (tenantHandler == null ? !hasTenantLineInterceptor() : tenantHandler.supportsTenantScope()) {
+            FlowCapabilityRegistry.register(FlowCapability.SUB_PROCESS_RUNTIME_V1);
+        }
+    }
+
+    private boolean hasTenantLineInterceptor() {
+        Object bean = FrameInvoker.getBean(MybatisPlusInterceptor.class);
+        if (!(bean instanceof MybatisPlusInterceptor interceptor)) {
+            return false;
+        }
+        return interceptor.getInterceptors().stream()
+            .anyMatch(inner -> inner instanceof TenantLineInnerInterceptor);
     }
 }

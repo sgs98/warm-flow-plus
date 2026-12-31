@@ -139,7 +139,7 @@ public class EventRuntimeHandler implements EventTaskHandler {
             return;
         }
         WorkflowContext context = executionContext(wait, caller);
-        FlowExecution execution = loadEventExecution(instance, wait.getNodeCode(), context);
+        FlowExecution execution = loadEventExecution(instance, wait.getNodeCode(), context, wait.getExecutionId());
         Node eventNode = execution.nowNode;
         ListenerUtil.executeStart(execution.contextListener(null, eventNode));
         EventFlowAdvancer.PreparedEventArrival prepared = EventFlowAdvancer.prepareFromEvent(
@@ -166,12 +166,19 @@ public class EventRuntimeHandler implements EventTaskHandler {
             throw new EventSkipException("实例已挂起，暂停触发");
         }
         WorkflowContext context = executionContext(wait, caller);
-        FlowExecution execution = loadEventExecution(instance, wait.getNodeCode(), context);
+        FlowExecution execution = loadEventExecution(instance, wait.getNodeCode(), context, wait.getExecutionId());
         Node eventNode = execution.nowNode;
 
         // 被中断任务对应的宿主节点：随本次流程图元数据补记为已办理，避免残留「待办理」
         Node interruptedNode = StreamUtils.filterOne(execution.loadCombineNoDef().getAllNodes()
             , node -> node.getNodeCode().equals(task.getNodeCode()));
+        if (wait.getExecutionId() != null && interruptedNode != null
+            && org.dromara.warm.flow.core.service.subprocess.EmbeddedSubProcessConfig.isDeclared(interruptedNode)) {
+            // 容器边界守卫：先竞争目标 EMBEDDED execution 终态，获胜后只从边界出口恢复父级
+            EmbeddedSubProcessPropagator.handleContainerBoundary(execution, wait, eventNode
+                , interruptedNode, message);
+            return;
+        }
 
         // 监听器写入的变量参与出口选择；原任务仍在后继校验成功后才中断。
         ListenerUtil.executeStart(execution.contextListener(null, eventNode));
@@ -208,8 +215,9 @@ public class EventRuntimeHandler implements EventTaskHandler {
     /**
      * 加载事件触发执行作用域：实例、定义、定义图与事件节点。
      */
-    private FlowExecution loadEventExecution(Instance instance, String nodeCode, WorkflowContext context) {
-        FlowExecution execution = FlowExecution.loadForEvent(instance, nodeCode, context);
+    private FlowExecution loadEventExecution(Instance instance, String nodeCode, WorkflowContext context
+        , Long executionId) {
+        FlowExecution execution = FlowExecution.loadForEvent(instance, nodeCode, context, executionId);
         execution.mergeVariables();
         return execution;
     }

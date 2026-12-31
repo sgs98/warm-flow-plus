@@ -48,4 +48,9 @@ public class WorkflowTaskView {
      * 当前任务办理人标识集合。
      */
     private List<String> handlers;
+
+    /**
+     * 所属执行作用域 ID；legacy 隐式根流程为空。
+     */
+    private Long executionId;
 }

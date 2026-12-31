@@ -200,10 +200,11 @@ CREATE TABLE flow_node (
     update_by nvarchar(64) DEFAULT('') NULL,
     ext nvarchar(max) NULL,
     node_config nvarchar(max) NULL,
-    event_type nvarchar(40) NULL,
+    event_type nvarchar(40) NOT NULL,
     event_name nvarchar(100) NULL,
     attached_to_node_code nvarchar(100) NULL,
     interrupting tinyint NULL,
+    scope_node_code nvarchar(100) NULL,
     del_flag nchar(1) DEFAULT('0') NULL,
     tenant_id nvarchar(40) NULL,
     CONSTRAINT PK__flow_nod__3213E83F372470DE PRIMARY KEY CLUSTERED (id)
@@ -379,6 +380,13 @@ EXEC sp_addextendedproperty
 'SCHEMA', N'dbo',
 'TABLE', N'flow_node',
 'COLUMN', N'interrupting'
+GO
+
+EXEC sp_addextendedproperty
+'MS_Description', N'直接所属的内置子流程容器节点编码（根流程节点为空）',
+'SCHEMA', N'dbo',
+'TABLE', N'flow_node',
+'COLUMN', N'scope_node_code'
 GO
 
 
@@ -570,6 +578,7 @@ ON [PRIMARY]
 TEXTIMAGE_ON [PRIMARY]
 GO
 
+
 EXEC sp_addextendedproperty
 'MS_Description', N'主键id',
 'SCHEMA', N'dbo',
@@ -675,6 +684,9 @@ EXEC sp_addextendedproperty
 'COLUMN', N'ext'
 GO
 
+
+
+
 EXEC sp_addextendedproperty
 'MS_Description', N'删除标志',
 'SCHEMA', N'dbo',
@@ -705,6 +717,7 @@ CREATE TABLE flow_task (
     flow_status nvarchar(20) NOT NULL,
     form_custom nchar(1) DEFAULT('N') NULL,
     form_path nvarchar(100) NULL,
+    execution_id bigint NULL,
     create_time datetime2(7)  NULL,
     create_by nvarchar(64) DEFAULT('') NULL,
     update_time datetime2(7)  NULL,
@@ -716,6 +729,9 @@ CREATE TABLE flow_task (
     ON [PRIMARY]
 )
 ON [PRIMARY]
+GO
+
+CREATE NONCLUSTERED INDEX idx_flow_task_ins_exec ON flow_task (instance_id ASC, execution_id ASC)
 GO
 
 EXEC sp_addextendedproperty
@@ -779,6 +795,13 @@ EXEC sp_addextendedproperty
 'SCHEMA', N'dbo',
 'TABLE', N'flow_task',
 'COLUMN', N'form_path'
+GO
+
+EXEC sp_addextendedproperty
+'MS_Description', N'所属执行作用域id（flow_execution.id）',
+'SCHEMA', N'dbo',
+'TABLE', N'flow_task',
+'COLUMN', N'execution_id'
 GO
 
 EXEC sp_addextendedproperty
@@ -850,6 +873,7 @@ CREATE TABLE flow_his_task (
     variable nvarchar(max) NULL,
     ext nvarchar(max) NULL,
     node_config nvarchar(max) NULL,
+    execution_id bigint NULL,
     create_time datetime2(7)  NULL,
     update_time datetime2(7)  NULL,
     del_flag nchar(1) DEFAULT('0') NULL,
@@ -859,6 +883,9 @@ CREATE TABLE flow_his_task (
     ON [PRIMARY]
 )
 ON [PRIMARY]
+GO
+
+CREATE NONCLUSTERED INDEX idx_flow_his_task_ins_exec ON flow_his_task (instance_id ASC, execution_id ASC)
 GO
 
 EXEC sp_addextendedproperty
@@ -1002,6 +1029,13 @@ EXEC sp_addextendedproperty
 GO
 
 EXEC sp_addextendedproperty
+'MS_Description', N'所属执行作用域id（flow_execution.id）',
+'SCHEMA', N'dbo',
+'TABLE', N'flow_his_task',
+'COLUMN', N'execution_id'
+GO
+
+EXEC sp_addextendedproperty
 'MS_Description', N'任务开始时间',
 'SCHEMA', N'dbo',
 'TABLE', N'flow_his_task',
@@ -1142,14 +1176,16 @@ EXEC sp_addextendedproperty
 'TABLE', N'flow_user'
 GO
 
--- 事件等待表：定时 / 消息等需要“等待”的事件统一落在此表，状态独立于流程状态。
+-- 事件等待表：定时 / 消息等需要“等待”的记录统一落在此表，状态独立于流程状态。
 CREATE TABLE flow_event_wait (
     id bigint NOT NULL,
     tenant_id nvarchar(40) NULL,
     del_flag nchar(1) DEFAULT('0') NULL,
     definition_id bigint NULL,
     instance_id bigint NULL,
+    execution_id bigint NULL,
     node_code nvarchar(100) NULL,
+    wait_kind nvarchar(20) DEFAULT('EVENT') NULL,
     event_type nvarchar(40) NOT NULL,
     event_name nvarchar(100) NULL,
     attached_task_id bigint NULL,
@@ -1190,6 +1226,8 @@ GO
 CREATE NONCLUSTERED INDEX event_wait_name_instance_status ON flow_event_wait (event_name ASC, instance_id ASC, status ASC)
 GO
 CREATE NONCLUSTERED INDEX event_wait_def_node_status ON flow_event_wait (definition_id ASC, node_code ASC, status ASC)
+GO
+CREATE NONCLUSTERED INDEX idx_event_wait_ins_exec ON flow_event_wait (instance_id ASC, execution_id ASC, status ASC)
 GO
 
 EXEC sp_addextendedproperty
@@ -1378,4 +1416,80 @@ EXEC sp_addextendedproperty
 'SCHEMA', N'dbo',
 'TABLE', N'flow_event_wait',
 'COLUMN', N'update_time'
+GO
+
+EXEC sp_addextendedproperty
+'MS_Description', N'所属执行作用域id（flow_execution.id）',
+'SCHEMA', N'dbo',
+'TABLE', N'flow_event_wait',
+'COLUMN', N'execution_id'
+GO
+
+EXEC sp_addextendedproperty
+'MS_Description', N'等待分类（EVENT事件等待，空值兼容为EVENT）',
+'SCHEMA', N'dbo',
+'TABLE', N'flow_event_wait',
+'COLUMN', N'wait_kind'
+GO
+
+
+
+
+
+-- 流程执行作用域表（2.2.0 子流程底座）
+CREATE TABLE flow_execution (
+    id bigint NOT NULL,
+    instance_id bigint NOT NULL,
+    parent_execution_id bigint NULL,
+    owner_task_id bigint NULL,
+    node_code nvarchar(100) NULL,
+    execution_type nvarchar(20) NOT NULL,
+    status nvarchar(20) NOT NULL,
+    active_count int DEFAULT(1) NOT NULL,
+    version int DEFAULT(0) NOT NULL,
+    create_time datetime2(7) NULL,
+    update_time datetime2(7) NULL,
+    del_flag nchar(1) DEFAULT('0') NULL,
+    tenant_id nvarchar(40) NULL,
+    CONSTRAINT PK_flow_execution PRIMARY KEY CLUSTERED (id)
+    WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, IGNORE_DUP_KEY = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON)
+    ON [PRIMARY]
+)
+ON [PRIMARY]
+GO
+
+CREATE UNIQUE NONCLUSTERED INDEX uk_flow_exec_owner_task ON flow_execution (owner_task_id ASC) WHERE owner_task_id IS NOT NULL
+GO
+CREATE NONCLUSTERED INDEX idx_flow_exec_ins ON flow_execution (instance_id ASC, status ASC)
+GO
+CREATE NONCLUSTERED INDEX idx_flow_exec_parent ON flow_execution (parent_execution_id ASC)
+GO
+
+EXEC sp_addextendedproperty 'MS_Description', N'流程执行作用域表', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'主键id', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'id'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'所属流程实例id', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'instance_id'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'父执行作用域id（根作用域为空）', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'parent_execution_id'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'创建本次内置子流程调用的父容器等待任务id（根作用域为空，非空唯一）', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'owner_task_id'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'创建该作用域的内置子流程容器节点编码（根作用域为空）', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'node_code'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'作用域类型（ROOT根作用域 EMBEDDED内置子流程作用域）', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'execution_type'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'作用域状态（ACTIVE RECONFIGURING COMPLETING COMPLETED CANCELLED ERROR）', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'status'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'当前作用域活动业务路径持有数', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'active_count'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'乐观锁版本号', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'version'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'创建时间', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'create_time'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'更新时间', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'update_time'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'删除标志', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'del_flag'
+GO
+EXEC sp_addextendedproperty 'MS_Description', N'租户id', 'SCHEMA', N'dbo', 'TABLE', N'flow_execution', 'COLUMN', N'tenant_id'
 GO

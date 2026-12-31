@@ -31,6 +31,7 @@ import org.dromara.warm.flow.core.service.DefService;
 import org.dromara.warm.flow.core.service.event.EventConfig;
 import org.dromara.warm.flow.core.timer.TimerContext;
 import org.dromara.warm.flow.core.timer.TimerScheduleStrategies;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.*;
 
 import java.io.BufferedReader;
@@ -38,6 +39,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -103,6 +105,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public Definition importDef(DefJson defJson) {
+        return executeMutation(() -> doImportDef(defJson));
+    }
+
+    private Definition doImportDef(DefJson defJson) {
         Definition definition = DefJson.copyDef(defJson);
         FlowCombine flowCombine = FlowConfigUtil.structureFlow(definition);
         return insertFlow(flowCombine.getDefinition(), flowCombine.getAllNodes(), flowCombine.getAllSkips());
@@ -120,6 +126,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public Definition insertFlow(Definition definition, List<Node> nodeList, List<Skip> skipList) {
+        return executeMutation(() -> doInsertFlow(definition, nodeList, skipList));
+    }
+
+    private Definition doInsertFlow(Definition definition, List<Node> nodeList, List<Skip> skipList) {
         definition.setVersion(getNewVersion(definition));
         FlowEngine.defService().save(definition);
         saveGraph(nodeList, skipList);
@@ -134,6 +144,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public boolean checkAndSave(Definition definition) {
+        return executeMutation(() -> doCheckAndSave(definition));
+    }
+
+    private boolean doCheckAndSave(Definition definition) {
         return save(definition.setVersion(getNewVersion(definition)));
     }
 
@@ -147,6 +161,16 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public void saveDef(DefJson defJson, boolean onlyNodeSkip) {
+        if (ObjectUtil.isNull(defJson)) {
+            return;
+        }
+        executeMutation(() -> {
+            doSaveDef(defJson, onlyNodeSkip);
+            return null;
+        });
+    }
+
+    private void doSaveDef(DefJson defJson, boolean onlyNodeSkip) {
         if (ObjectUtil.isNull(defJson)) {
             return;
         }
@@ -289,6 +313,13 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public void updatePublishStatus(List<Long> ids, Integer publishStatus) {
+        executeMutation(() -> {
+            doUpdatePublishStatus(ids, publishStatus);
+            return null;
+        });
+    }
+
+    private void doUpdatePublishStatus(List<Long> ids, Integer publishStatus) {
         getDao().updatePublishStatus(ids, publishStatus);
     }
 
@@ -302,6 +333,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public boolean removeDef(List<Long> ids) {
+        return executeMutation(() -> doRemoveDef(ids));
+    }
+
+    private boolean doRemoveDef(List<Long> ids) {
         ids.forEach(id -> {
             List<Instance> instances = FlowEngine.insService().getByDefId(id);
             AssertUtil.isNotEmpty(instances, ExceptionCons.EXIST_START_TASK);
@@ -325,11 +360,18 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public boolean publish(Long id) {
+        return executeMutation(() -> doPublish(id));
+    }
+
+    private boolean doPublish(Long id) {
         Definition definition = getById(id);
         AssertUtil.isNull(definition, ExceptionCons.NOT_FOUNT_DEF);
         FlowCombine combine = getFlowCombine(definition);
         AssertUtil.isEmpty(combine.getAllNodes(), ExceptionCons.NOT_DRAW_FLOW_ERROR);
         checkFlowLegal(combine);
+        if (combine.getAllNodes().stream().anyMatch(FlowConfigUtil::isSubProcessNode)) {
+            org.dromara.warm.flow.core.capability.FlowCapabilityRegistry.requireSubProcessReady();
+        }
         FlowConfigUtil.validateGroupSignCapability(combine);
         // 发布能力门禁：未开放运行时的事件类型只能保存为未发布草稿
         FlowConfigUtil.validateEventCapability(combine);
@@ -390,7 +432,7 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
             return;
         }
         Node startNode = StreamUtils.filterOne(combine.getAllNodes()
-            , node -> NodeType.isStart(node.getNodeType()));
+            , node -> NodeType.isStart(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode()));
         if (startNode == null) {
             return;
         }
@@ -446,6 +488,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public boolean unPublish(Long id) {
+        return executeMutation(() -> doUnPublish(id));
+    }
+
+    private boolean doUnPublish(Long id) {
         AssertUtil.isNull(getById(id), ExceptionCons.NOT_FOUNT_DEF);
         List<Instance> instances = FlowEngine.insService().getByDefId(id);
         AssertUtil.isNotEmpty(instances, ExceptionCons.EXIST_START_TASK);
@@ -478,6 +524,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public Long copyDefReturnId(Long id) {
+        return executeMutation(() -> doCopyDefReturnId(id));
+    }
+
+    private Long doCopyDefReturnId(Long id) {
         Definition source = getById(id);
         AssertUtil.isNull(source, ExceptionCons.NOT_FOUNT_DEF);
         Definition definition = source.copy();
@@ -503,6 +553,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public boolean active(Long id) {
+        return executeMutation(() -> doActive(id));
+    }
+
+    private boolean doActive(Long id) {
         Definition definition = getById(id);
         AssertUtil.isNull(definition, ExceptionCons.NOT_FOUNT_DEF);
         AssertUtil.isTrue(ActivityStatus.isActivity(definition.getActivityStatus()), ExceptionCons.DEFINITION_ALREADY_ACTIVITY);
@@ -525,6 +579,10 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
      */
     @Override
     public boolean unActive(Long id) {
+        return executeMutation(() -> doUnActive(id));
+    }
+
+    private boolean doUnActive(Long id) {
         Definition definition = getById(id);
         AssertUtil.isNull(definition, ExceptionCons.NOT_FOUNT_DEF);
         AssertUtil.isTrue(ActivityStatus.isSuspended(definition.getActivityStatus()), ExceptionCons.DEFINITION_ALREADY_SUSPENDED);
@@ -654,4 +712,12 @@ public class DefServiceImpl extends WarmServiceImpl<FlowDefinitionDao<Definition
         FlowConfigUtil.validateGraph(flowCombine);
     }
 
+
+    /**
+     * 在宿主统一事务接缝内执行定义变更，并在支持死锁重试的适配器上整事务重放。
+     */
+    private <T> T executeMutation(Supplier<T> action) {
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, action);
+    }
 }

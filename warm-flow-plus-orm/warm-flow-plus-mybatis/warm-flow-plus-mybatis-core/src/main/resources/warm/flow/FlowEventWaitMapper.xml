@@ -29,6 +29,8 @@
         <result property="version" column="version"/>
         <result property="payload" column="payload"/>
         <result property="lastError" column="last_error"/>
+        <result property="executionId" column="execution_id"/>
+        <result property="waitKind" column="wait_kind"/>
         <result property="createTime" column="create_time"/>
         <result property="updateTime" column="update_time"/>
     </resultMap>
@@ -58,6 +60,8 @@
                t.version,
                t.payload,
                t.last_error,
+               t.execution_id,
+               t.wait_kind,
                t.create_time,
                t.update_time
         from flow_event_wait t
@@ -103,6 +107,8 @@
             <if test="entity.version != null">and t.version = #{entity.version}</if>
             <if test="entity.payload != null">and t.payload = #{entity.payload}</if>
             <if test="entity.lastError != null">and t.last_error = #{entity.lastError}</if>
+            <if test="entity.executionId != null">and t.execution_id = #{entity.executionId}</if>
+            <if test="entity.waitKind != null and entity.waitKind != ''">and t.wait_kind = #{entity.waitKind}</if>
             <if test="entity.createTime != null">and t.create_time = #{entity.createTime}</if>
             <if test="entity.updateTime != null">and t.update_time = #{entity.updateTime}</if>
         </where>
@@ -112,6 +118,7 @@
         <where>
             <if test="entity.tenantId != null and entity.tenantId != ''">and t.tenant_id = #{entity.tenantId}</if>
             <if test="entity.delFlag != null  and entity.delFlag != ''">and t.del_flag = #{entity.delFlag}</if>
+            and (t.wait_kind is null or t.wait_kind = 'EVENT')
             <if test="query.definitionIds != null and query.definitionIds.size() > 0">
                 and t.definition_id in
                 <foreach item="definitionId" collection="query.definitionIds" open="(" separator="," close=")">
@@ -178,6 +185,8 @@
         version,
         payload,
         last_error,
+        execution_id,
+        wait_kind,
         create_time,
         update_time
         )
@@ -208,6 +217,8 @@
             #{item.version},
             #{item.payload},
             #{item.lastError},
+            #{item.executionId},
+            #{item.waitKind},
             #{item.createTime},
             #{item.updateTime}
             )
@@ -242,6 +253,8 @@
         version,
         payload,
         last_error,
+        execution_id,
+        wait_kind,
         create_time,
         update_time
         )
@@ -271,6 +284,8 @@
             #{item.version},
             #{item.payload},
             #{item.lastError},
+            #{item.executionId},
+            #{item.waitKind},
             #{item.createTime},
             #{item.updateTime}
             from dual
@@ -381,6 +396,8 @@
             <if test="version != null">version,</if>
             <if test="payload != null">payload,</if>
             <if test="lastError != null">last_error,</if>
+            <if test="executionId != null">execution_id,</if>
+            <if test="waitKind != null and waitKind != ''">wait_kind,</if>
             <if test="createTime != null">create_time,</if>
             <if test="updateTime != null">update_time,</if>
         </trim>
@@ -409,6 +426,8 @@
             <if test="version != null">#{version},</if>
             <if test="payload != null">#{payload},</if>
             <if test="lastError != null">#{lastError},</if>
+            <if test="executionId != null">#{executionId},</if>
+            <if test="waitKind != null and waitKind != ''">#{waitKind},</if>
             <if test="createTime != null">#{createTime},</if>
             <if test="updateTime != null">#{updateTime},</if>
         </trim>
@@ -440,6 +459,8 @@
             <if test="version != null">version = #{version},</if>
             <if test="payload != null">payload = #{payload},</if>
             <if test="lastError != null">last_error = #{lastError},</if>
+            <if test="executionId != null">execution_id = #{executionId},</if>
+            <if test="waitKind != null and waitKind != ''">wait_kind = #{waitKind},</if>
             <if test="createTime != null">create_time = #{createTime},</if>
             <if test="updateTime != null">update_time = #{updateTime},</if>
         </trim>
@@ -571,6 +592,7 @@
     <sql id="waiting_due_condition">
         <where>
             t.status = 'WAITING'
+            and (t.wait_kind is null or t.wait_kind = 'EVENT')
             and t.next_trigger_at is not null
             and t.next_trigger_at &lt;= #{now}
             <if test="cursorAt != null and cursorId != null">
@@ -584,6 +606,7 @@
     <sql id="retry_due_condition">
         <where>
             t.status = 'RETRY'
+            and (t.wait_kind is null or t.wait_kind = 'EVENT')
             and t.retry_at is not null
             and t.retry_at &lt;= #{now}
             <if test="cursorAt != null and cursorId != null">
@@ -597,6 +620,7 @@
     <sql id="expired_condition">
         <where>
             status = 'RUNNING'
+            and (wait_kind is null or wait_kind = 'EVENT')
             and lock_until is not null
             and lock_until &lt; #{now}
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
@@ -649,6 +673,7 @@
         <where>
             id = #{id}
             and version = #{version}
+            and (wait_kind is null or wait_kind = 'EVENT')
             and (
                 (status = 'WAITING' and next_trigger_at is not null and next_trigger_at &lt;= #{now})
                 or
@@ -822,6 +847,7 @@
             id = #{id}
             and version = #{version}
             and status = 'DEAD'
+            and (wait_kind is null or wait_kind = 'EVENT')
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
         </where>
     </update>
@@ -836,6 +862,7 @@
         <where>
             id = #{id}
             and version = #{version}
+            and (wait_kind is null or wait_kind = 'EVENT')
             and status in ('WAITING', 'RETRY')
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
         </where>
@@ -852,6 +879,7 @@
         <where>
             id = #{id}
             and version = #{version}
+            and (wait_kind is null or wait_kind = 'EVENT')
             and status in ('WAITING', 'RETRY')
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
         </where>
@@ -878,6 +906,7 @@
         <where>
             attached_task_id = #{attachedTaskId}
             <if test="excludedWaitId != null">and id != #{excludedWaitId}</if>
+            and (wait_kind is null or wait_kind = 'EVENT')
             and status in ('WAITING', 'RETRY', 'RUNNING')
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
         </where>
@@ -893,6 +922,7 @@
         <where>
             instance_id = #{instanceId}
             <if test="excludedWaitId != null">and id != #{excludedWaitId}</if>
+            and (wait_kind is null or wait_kind = 'EVENT')
             and status in ('WAITING', 'RETRY', 'RUNNING')
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
         </where>
@@ -908,6 +938,45 @@
         <where>
             definition_id = #{definitionId}
             and instance_id is null
+            and (wait_kind is null or wait_kind = 'EVENT')
+            and status in ('WAITING', 'RETRY', 'RUNNING')
+            <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
+        </where>
+    </update>
+
+
+    <select id="selectByScope" resultMap="FlowEventWaitResult">
+        <include refid="selectVo"/>
+        where t.instance_id = #{instanceId}
+        <choose>
+            <when test="executionId != null">and t.execution_id = #{executionId}</when>
+            <otherwise>and t.execution_id is null</otherwise>
+        </choose>
+        <if test="waitKind != null and waitKind != ''">
+            <choose>
+                <when test="waitKind == 'EVENT'.toString()">and (t.wait_kind is null or t.wait_kind = 'EVENT')</when>
+                <otherwise>and t.wait_kind = #{waitKind}</otherwise>
+            </choose>
+        </if>
+        <if test="entity.delFlag != null and entity.delFlag != ''">and t.del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null and entity.tenantId != ''">and t.tenant_id = #{entity.tenantId}</if>
+        order by t.id asc
+    </select>
+
+    <update id="cancelByExecutionId">
+        update flow_event_wait
+        set status = 'CANCELLED',
+            lock_owner = null,
+            lock_until = null,
+            version = version + 1,
+            update_time = #{now}
+        <where>
+            instance_id = #{instanceId}
+            <choose>
+                <when test="executionId != null">and execution_id = #{executionId}</when>
+                <otherwise>and execution_id is null</otherwise>
+            </choose>
+            <if test="excludedWaitId != null">and id != #{excludedWaitId}</if>
             and status in ('WAITING', 'RETRY', 'RUNNING')
             <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
         </where>

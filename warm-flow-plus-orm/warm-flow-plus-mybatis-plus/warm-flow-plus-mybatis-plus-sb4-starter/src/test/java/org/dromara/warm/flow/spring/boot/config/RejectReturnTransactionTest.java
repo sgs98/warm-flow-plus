@@ -1,14 +1,9 @@
 package org.dromara.warm.flow.spring.boot.config;
 
-import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
-import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.Environment;
-import org.apache.ibatis.session.Configuration;
-import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.dromara.warm.flow.core.FlowEngine;
 import org.dromara.warm.flow.core.config.WarmFlow;
-import org.dromara.warm.flow.core.dto.DefJson;
 import org.dromara.warm.flow.core.entity.*;
 import org.dromara.warm.flow.core.enums.SkipType;
 import org.dromara.warm.flow.core.exception.FlowException;
@@ -84,8 +79,8 @@ class RejectReturnTransactionTest {
         WarmFlow config = new WarmFlow();
         config.setDataSourceType("mysql");
         FlowEngine.setFlowConfig(config);
-        FlowEngine.initDataFillHandler(null); FlowEngine.initTenantHandler(null);
-        FlowEngine.initPermissionHandler(null); FlowEngine.initGlobalListener(); FlowEngine.setStatusMapper(null);
+        FlowEngine.initDataFillHandler(); FlowEngine.initTenantHandler();
+        FlowEngine.initPermissionHandler(); FlowEngine.initGlobalListener(); FlowEngine.setStatusMapper(null);
         beans.put(DefService.class, new DefServiceImpl().setDao((FlowDefinitionDao) new FlowDefinitionDaoImpl()));
         beans.put(NodeService.class, new NodeServiceImpl().setDao((FlowNodeDao) new FlowNodeDaoImpl()));
         beans.put(SkipService.class, new SkipServiceImpl().setDao((FlowSkipDao) new FlowSkipDaoImpl()));
@@ -388,7 +383,7 @@ class RejectReturnTransactionTest {
         jdbc.update("update flow_instance set tenant_id='A', del_flag='1' where id=?", deleted.getId());
         beans.put(org.dromara.warm.flow.core.spi.TenantHandler.class,
             (org.dromara.warm.flow.core.spi.TenantHandler) () -> "A");
-        FlowEngine.initTenantHandler(null);
+        FlowEngine.initTenantHandler();
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
             for (Long id : List.of(tenantB.getId(), deleted.getId())) {
@@ -404,7 +399,7 @@ class RejectReturnTransactionTest {
         } finally {
             pool.shutdownNow();
             beans.remove(org.dromara.warm.flow.core.spi.TenantHandler.class);
-            FlowEngine.initTenantHandler(null);
+            FlowEngine.initTenantHandler();
         }
     }
 

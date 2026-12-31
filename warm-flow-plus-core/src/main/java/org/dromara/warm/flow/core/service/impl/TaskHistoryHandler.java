@@ -26,19 +26,21 @@ final class TaskHistoryHandler {
      * 按既有顺序保存历史任务、删除当前待办、更新实例并创建后续待办和办理人。
      *
      * @param taskService 任务服务，用于复用既有任务持久化能力
-     * @param task        当前待办任务
-     * @param instance    流程实例
+     * @param execution   本次任务流转上下文
      * @param addTasks    待创建的后续任务
-     * @param context     流程执行上下文
      * @param skipType    流转类型
      * @param nextNodes   目标节点
      */
-    void updateFlowInfo(TaskServiceImpl taskService, Task task, Instance instance, List<Task> addTasks
-        , WorkflowContext context, String skipType, List<Node> nextNodes) {
+    void updateFlowInfo(TaskServiceImpl taskService, FlowExecution execution, List<Task> addTasks
+        , String skipType, List<Node> nextNodes) {
+        Task task = execution.task;
+        Instance instance = execution.instance;
+        WorkflowContext context = execution.intent;
         // 先完成组签身份解析，之后才允许归档 / 删除当前待办或更新实例。
         List<User> users = FlowEngine.userService().taskAddUsers(addTasks);
         FlowEngine.hisTaskService().save(FlowEngine.hisTaskService().setSkipInsHis(task, nextNodes, context, skipType));
         taskService.removeAndUserInternal(List.of(task));
+        execution.refreshPositionAfterJoin(task.getNodeCode(), addTasks);
         taskService.setInsFinishInfo(instance, addTasks, context.getVariables());
         // 调用方经上下文显式指定了实例状态（典型是终止结束事件把「实例终止码」带下来）时按意图回写。
         // 不能靠「落点任务码 == 实例码」的数值比较来识别终止：实例状态与任务状态是两个独立编码空间，

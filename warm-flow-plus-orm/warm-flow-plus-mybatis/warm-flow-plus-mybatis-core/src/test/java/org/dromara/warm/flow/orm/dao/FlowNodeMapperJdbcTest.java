@@ -51,7 +51,7 @@ class FlowNodeMapperJdbcTest {
         + "listener_type varchar(100), listener_path varchar(400), form_custom char(1), form_path varchar(100),"
         + "create_time timestamp, update_time timestamp, create_by varchar(64), update_by varchar(64), ext clob,"
         + "node_config clob, event_type varchar(40), event_name varchar(100), attached_to_node_code varchar(100),"
-        + "interrupting int, del_flag char(1) default '0', tenant_id varchar(40))";
+        + "interrupting int, scope_node_code varchar(100), del_flag char(1) default '0', tenant_id varchar(40))";
 
     private static DataSource dataSource;
     private static SqlSession session;

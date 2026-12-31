@@ -18,11 +18,11 @@ package org.dromara.warm.flow.orm.utils;
 import org.dromara.warm.flow.core.FlowEngine;
 import org.dromara.warm.flow.core.config.WarmFlow;
 import org.dromara.warm.flow.core.entity.RootEntity;
-import org.dromara.warm.flow.core.spi.TenantHandler;
-import org.dromara.warm.flow.core.utils.ObjectUtil;
+import org.dromara.warm.flow.core.spi.TenantScopeHolder;
+import org.dromara.warm.flow.core.utils.StringUtils;
 
 /**
- * mybatis-plus 租户和逻辑删除工具类
+ * mybatis 租户和逻辑删除工具类
  *
  * @author warm
  */
@@ -32,20 +32,27 @@ public class TenantDeleteUtil {
     }
 
     /**
-     * 获取mybatis-plus查询条件, 根据是否租户或者逻辑删除
+     * 获取 mybatis 查询/写入条件, 根据是否租户（优先后台受控 TenantScopeHolder）或者逻辑删除填充实体。
      *
-     * @param <T>
+     * @param <T> 实体类型
      */
     public static <T extends RootEntity> T getEntity(T entity) {
         WarmFlow flowConfig = FlowEngine.getFlowConfig();
-        if (flowConfig.isLogicDelete()) {
+        if (flowConfig != null && flowConfig.isLogicDelete()) {
             entity.setDelFlag(flowConfig.getLogicNotDeleteValue());
         }
 
-        TenantHandler tenantHandler = FlowEngine.tenantHandler();
-        if (ObjectUtil.isNotNull(tenantHandler)) {
-            entity.setTenantId(tenantHandler.getTenantId());
+        String effectiveTenantId = resolveTenantId();
+        if (StringUtils.isNotEmpty(effectiveTenantId)) {
+            entity.setTenantId(effectiveTenantId);
         }
         return entity;
+    }
+
+    /**
+     * 解析当前生效租户 ID（后台调度显式绑定的 {@link TenantScopeHolder} 优先，否则回退 {@code FlowEngine.tenantHandler()}）。
+     */
+    public static String resolveTenantId() {
+        return TenantScopeHolder.resolveEffectiveTenantId(FlowEngine.tenantHandler());
     }
 }

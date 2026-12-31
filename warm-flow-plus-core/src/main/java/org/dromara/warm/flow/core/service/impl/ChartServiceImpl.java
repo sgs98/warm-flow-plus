@@ -16,15 +16,22 @@
 package org.dromara.warm.flow.core.service.impl;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.constant.EventCons;
 import org.dromara.warm.flow.core.dto.DefJson;
 import org.dromara.warm.flow.core.dto.NodeJson;
 import org.dromara.warm.flow.core.dto.PathWayData;
 import org.dromara.warm.flow.core.dto.SkipJson;
+import org.dromara.warm.flow.core.entity.EventWait;
+import org.dromara.warm.flow.core.entity.ExecutionScope;
+import org.dromara.warm.flow.core.entity.HisTask;
 import org.dromara.warm.flow.core.entity.Instance;
+import org.dromara.warm.flow.core.entity.Task;
 import org.dromara.warm.flow.core.entity.Skip;
 import org.dromara.warm.flow.core.enums.ChartStatus;
+import org.dromara.warm.flow.core.enums.EventType;
 import org.dromara.warm.flow.core.enums.NodeType;
 import org.dromara.warm.flow.core.enums.SkipType;
+import org.dromara.warm.flow.core.enums.TaskStatus;
 import org.dromara.warm.flow.core.service.ChartService;
 import org.dromara.warm.flow.core.utils.CollUtil;
 import org.dromara.warm.flow.core.utils.ObjectUtil;
@@ -33,6 +40,12 @@ import org.dromara.warm.flow.core.utils.StringUtils;
 
 import java.awt.*;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Objects;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -109,6 +122,9 @@ public class ChartServiceImpl implements ChartService {
             NodeJson nodeJson = nodeMap.get(node.getNodeCode());
             if (SkipType.isPass(pathWayData.getSkipType())) {
                 nodeJson.setStatus(ChartStatus.DONE.getKey());
+                if (EventType.isBoundary(node.getEventType()) && Boolean.TRUE.equals(node.getInterrupting())) {
+                    finishInterruptedScope(nodeMap, node.getAttachedToNodeCode());
+                }
             } else if (SkipType.isReject(pathWayData.getSkipType())) {
                 nodeJson.setStatus(ChartStatus.NOT_DONE.getKey());
             }
@@ -136,18 +152,202 @@ public class ChartServiceImpl implements ChartService {
             pathWayData.getTargetNodes().forEach(node -> rejectReset(node.getNodeCode(), skipNextMap, nodeMap));
         }
 
-        pathWayData.getTargetNodes().forEach(node -> {
-            if (NodeType.isEnd(node.getNodeType())) {
-                nodeList.forEach(nodeJson -> {
-                    if (ChartStatus.isToDo(nodeJson.getStatus())) {
-                        nodeJson.setStatus(ChartStatus.NOT_DONE.getKey());
-                    }
-                });
-            }
-        });
-
+        // 内部 END 只结束当前分支，外层并行待办仍然有效。
+        if (pathWayData.getTargetNodes().stream().anyMatch(node -> NodeType.isEnd(node.getNodeType())
+            && StringUtils.isEmpty(node.getScopeNodeCode()))) {
+            nodeList.stream().filter(node -> ChartStatus.isToDo(node.getStatus()))
+                .forEach(node -> node.setStatus(ChartStatus.NOT_DONE.getKey()));
+        }
 
         return FlowEngine.jsonConvert.objToStr(defJson);
+    }
+
+    /** 中断只结束宿主及其嵌套子树的待办着色，不改动未经过的节点和其他并行分支。 */
+    private void finishInterruptedScope(Map<String, NodeJson> nodes, String ownerCode) {
+        if (StringUtils.isEmpty(ownerCode)) {
+            return;
+        }
+        for (NodeJson node : nodes.values()) {
+            if (!ChartStatus.isToDo(node.getStatus())) {
+                continue;
+            }
+            NodeJson cursor = node;
+            // 按直接所属容器向上查找；限制步数，避免异常快照中的循环引用。
+            for (int i = 0; cursor != null && i < nodes.size(); i++) {
+                if (ownerCode.equals(cursor.getNodeCode())) {
+                    node.setStatus(ChartStatus.DONE.getKey());
+                    break;
+                }
+                cursor = nodes.get(cursor.getScopeNodeCode());
+            }
+        }
+    }
+
+    @Override
+    public String enterEmbeddedScope(String defJson, String containerNodeCode, List<String> memberNodeCodes) {
+        if (StringUtils.isEmpty(defJson) || FlowEngine.jsonConvert == null) {
+            return defJson;
+        }
+        DefJson def = FlowEngine.jsonConvert.strToBean(defJson, DefJson.class);
+        if (def == null || CollUtil.isEmpty(def.getNodeList())) {
+            return defJson;
+        }
+        Set<String> members = new HashSet<>();
+        if (memberNodeCodes != null) {
+            members.addAll(memberNodeCodes);
+        }
+        for (NodeJson node : def.getNodeList()) {
+            if (node != null && containerNodeCode != null && containerNodeCode.equals(node.getScopeNodeCode())) {
+                members.add(node.getNodeCode());
+            }
+        }
+        for (NodeJson node : def.getNodeList()) {
+            if (node == null) {
+                continue;
+            }
+            if (members.contains(node.getNodeCode())) {
+                node.setStatus(ChartStatus.NOT_DONE.getKey());
+                if (node.getSkipList() != null) {
+                    for (SkipJson skip : node.getSkipList()) {
+                        if (skip != null && members.contains(skip.getNextNodeCode())) {
+                            skip.setStatus(ChartStatus.NOT_DONE.getKey());
+                        }
+                    }
+                }
+            }
+            if (containerNodeCode != null && containerNodeCode.equals(node.getNodeCode())) {
+                node.setStatus(ChartStatus.TO_DO.getKey());
+            }
+        }
+        return FlowEngine.jsonConvert.objToStr(def);
+    }
+
+    @Override
+    public String resetSubProcessScopes(String defJson) {
+        if (StringUtils.isEmpty(defJson) || FlowEngine.jsonConvert == null) {
+            return defJson;
+        }
+        DefJson def = FlowEngine.jsonConvert.strToBean(defJson, DefJson.class);
+        if (def == null || CollUtil.isEmpty(def.getNodeList())) {
+            return defJson;
+        }
+        Set<String> scopedNodes = new HashSet<>();
+        for (NodeJson node : def.getNodeList()) {
+            if (node != null && StringUtils.isNotEmpty(node.getScopeNodeCode())) {
+                scopedNodes.add(node.getNodeCode());
+            }
+        }
+        if (scopedNodes.isEmpty()) {
+            return defJson;
+        }
+        for (NodeJson node : def.getNodeList()) {
+            if (node == null || !scopedNodes.contains(node.getNodeCode())) {
+                continue;
+            }
+            node.setStatus(ChartStatus.NOT_DONE.getKey());
+            if (node.getSkipList() != null) {
+                for (SkipJson skip : node.getSkipList()) {
+                    if (skip != null && scopedNodes.contains(skip.getNextNodeCode())) {
+                        skip.setStatus(ChartStatus.NOT_DONE.getKey());
+                    }
+                }
+            }
+        }
+        return FlowEngine.jsonConvert.objToStr(def);
+    }
+
+    @Override
+    public String chartMetadataByExecution(Long instanceId, Long executionId) {
+        Instance instance = FlowEngine.insService().getById(instanceId);
+        if (instance == null) {
+            throw new org.dromara.warm.flow.core.exception.FlowException("流程实例不存在: " + instanceId);
+        }
+        DefJson def = FlowEngine.defService().queryDesign(instance.getDefinitionId());
+        Map<String, NodeJson> nodeMap = new HashMap<>();
+        for (NodeJson node : def.getNodeList()) {
+            node.setStatus(ChartStatus.NOT_DONE.getKey());
+            nodeMap.put(node.getNodeCode(), node);
+            if (node.getSkipList() != null) {
+                for (SkipJson skip : node.getSkipList()) {
+                    skip.setStatus(ChartStatus.NOT_DONE.getKey());
+                }
+            }
+        }
+        List<HisTask> histories = FlowEngine.hisTaskService().list(FlowEngine.newHisTask()
+            .setInstanceId(instanceId));
+        for (HisTask history : histories) {
+            if (!Objects.equals(history.getExecutionId(), executionId)) {
+                continue;
+            }
+            NodeJson node = nodeMap.get(history.getNodeCode());
+            if (node != null) {
+                node.setStatus(ChartStatus.DONE.getKey());
+            }
+            if (StringUtils.isEmpty(history.getTargetNodeCode())) {
+                continue;
+            }
+            Set<String> targets = new HashSet<>(Arrays.asList(history.getTargetNodeCode().split(",")));
+            for (String targetCode : targets) {
+                NodeJson target = nodeMap.get(targetCode.trim());
+                if (target != null) {
+                    target.setStatus(ChartStatus.DONE.getKey());
+                }
+            }
+            if (node != null && node.getSkipList() != null) {
+                for (SkipJson skip : node.getSkipList()) {
+                    if (skip != null && targets.contains(skip.getNextNodeCode())) {
+                        skip.setStatus(ChartStatus.DONE.getKey());
+                    }
+                }
+            }
+        }
+        // 同一轮内的历史目标、退回重办节点也可能是当前待办，活动状态最后覆盖。
+        for (Task task : FlowEngine.taskService().getByInsId(instanceId)) {
+            if (Objects.equals(task.getExecutionId(), executionId)
+                && !TaskStatus.PASS.getKey().equals(task.getFlowStatus())) {
+                NodeJson node = nodeMap.get(task.getNodeCode());
+                if (node != null) {
+                    node.setStatus(ChartStatus.TO_DO.getKey());
+                }
+            }
+        }
+        for (EventWait wait : FlowEngine.eventWaitService().list(FlowEngine.newEventWait().setInstanceId(instanceId))) {
+            if (Objects.equals(wait.getExecutionId(), executionId) && EventType.isCatch(wait.getEventType())
+                && (wait.getWaitKind() == null || EventCons.WAIT_KIND_EVENT.equals(wait.getWaitKind()))
+                && ScopeActivityRepository.activeWaitStatus(wait.getStatus())) {
+                NodeJson node = nodeMap.get(wait.getNodeCode());
+                if (node != null) {
+                    node.setStatus(ChartStatus.TO_DO.getKey());
+                }
+            }
+        }
+        return FlowEngine.jsonConvert.objToStr(def);
+    }
+
+    @Override
+    public List<Map<String, Object>> executions(Long instanceId) {
+        if (instanceId == null || FlowEngine.executionScopeService() == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (ExecutionScope scope : FlowEngine.executionScopeService().listByInstanceId(instanceId)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", scope.getId());
+            // 保留 Java 调用方使用的 Long，浏览器用字符串避免雪花 ID 丢失精度。
+            item.put("idStr", Objects.toString(scope.getId(), null));
+            item.put("instanceId", scope.getInstanceId());
+            item.put("parentExecutionId", scope.getParentExecutionId());
+            item.put("ownerTaskId", scope.getOwnerTaskId());
+            item.put("nodeCode", scope.getNodeCode());
+            item.put("executionType", scope.getExecutionType());
+            item.put("status", scope.getStatus());
+            item.put("activeCount", scope.getActiveCount());
+            item.put("version", scope.getVersion());
+            item.put("createTime", scope.getCreateTime());
+            item.put("updateTime", scope.getUpdateTime());
+            result.add(item);
+        }
+        return result;
     }
 
     /**

@@ -76,4 +76,19 @@ public class FlowHisTaskDaoImpl extends WarmDaoImpl<FlowHisTask> implements Flow
         return getMapper().selectList(queryWrapper);
     }
 
+    @Override
+    public List<FlowHisTask> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        LambdaQueryWrapper<FlowHisTask> queryWrapper = new LambdaQueryWrapper<>();
+        queryWrapper.eq(FlowHisTask::getInstanceId, instanceId);
+        if (executionId == null) {
+            queryWrapper.isNull(FlowHisTask::getExecutionId);
+        } else {
+            queryWrapper.eq(FlowHisTask::getExecutionId, executionId);
+        }
+        queryWrapper.in(CollUtil.isNotEmpty(nodeCodes), FlowHisTask::getNodeCode, nodeCodes)
+            .orderByDesc(FlowHisTask::getCreateTime);
+        lockRead(queryWrapper);
+        return getMapper().selectList(queryWrapper);
+    }
+
 }

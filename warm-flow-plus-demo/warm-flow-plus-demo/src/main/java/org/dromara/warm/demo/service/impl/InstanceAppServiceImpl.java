@@ -5,7 +5,6 @@ import org.dromara.warm.demo.common.BizException;
 import org.dromara.warm.demo.dto.PageQuery;
 import org.dromara.warm.demo.dto.RestartInstanceRequest;
 import org.dromara.warm.demo.dto.StartInstanceRequest;
-import org.dromara.warm.demo.mapper.DemoInstanceDeleteMapper;
 import org.dromara.warm.demo.mapper.DemoInstanceLockMapper;
 import org.dromara.warm.demo.service.InstanceAppService;
 import org.dromara.warm.demo.service.support.WorkflowSupport;
@@ -30,9 +29,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -47,7 +44,6 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class InstanceAppServiceImpl implements InstanceAppService {
 
-    private final DemoInstanceDeleteMapper instanceDeleteMapper;
     private final DemoInstanceLockMapper instanceLockMapper;
     private final WorkflowSupport support;
 
@@ -72,12 +68,10 @@ public class InstanceAppServiceImpl implements InstanceAppService {
             List<Task> tasks = FlowEngine.taskService().getByInsId(instance.getId());
             StartInstanceVo vo = new StartInstanceVo();
             vo.setInstanceId(instance.getId());
-            tasks.stream()
-                .min(Comparator.comparing(Task::getId))
-                .ifPresent(task -> {
-                    vo.setTaskId(task.getId());
-                    vo.setNodeName(task.getNodeName());
-                });
+            WorkflowSupport.currentTaskForInstance(instance, tasks).ifPresent(task -> {
+                vo.setTaskId(task.getId());
+                vo.setNodeName(task.getNodeName());
+            });
             return vo;
         } catch (FlowException e) {
             throw BizException.badRequest(e.getMessage());
@@ -143,9 +137,9 @@ public class InstanceAppServiceImpl implements InstanceAppService {
     }
 
     /**
-     * 物理删除流程实例及其关联数据。
-     * <p>按等待事件、流程用户、待办、历史任务、流程实例的顺序删除；方法运行在事务内，
-     * 任意删除失败都会回滚已删除数据。</p>
+     * 通过引擎级联删除流程实例及其运行数据。
+     * <p>引擎按等待事件、办理人、待办、历史任务、执行作用域、实例的顺序清理；进行中的内置子流程
+     * 作用域也会随实例一并清理。方法运行在事务内，任意删除失败都会回滚。</p>
      *
      * @param instanceId 流程实例主键
      */
@@ -153,19 +147,19 @@ public class InstanceAppServiceImpl implements InstanceAppService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void removeInstance(Long instanceId) {
         support.requireInstance(instanceId);
-        instanceDeleteMapper.deleteEventWaits(instanceId);
-        instanceDeleteMapper.deleteUsers(instanceId);
-        instanceDeleteMapper.deleteTasks(instanceId);
-        instanceDeleteMapper.deleteHisTasks(instanceId);
-        if (instanceDeleteMapper.deleteInstance(instanceId) != 1) {
-            throw BizException.badRequest("流程实例删除失败: " + instanceId);
+        try {
+            if (!FlowEngine.insService().remove(Collections.singletonList(instanceId))) {
+                throw BizException.badRequest("流程实例删除失败: " + instanceId);
+            }
+        } catch (FlowException e) {
+            throw BizException.badRequest(e.getMessage());
         }
     }
 
     /**
-     * 批量物理删除流程实例及其关联数据。
-     * <p>先校验全部实例存在，再按等待事件、流程用户、待办、历史任务、流程实例的顺序批量删除；
-     * 方法运行在事务内，任意一步失败都会整体回滚。</p>
+     * 通过引擎批量级联删除流程实例及其运行数据。
+     * <p>先校验全部实例存在，再由引擎统一级联清理（含进行中的内置子流程作用域）；任一实例删除失败时
+     * 整批回滚，不会出现部分删除。方法运行在事务内。</p>
      *
      * @param instanceIds 流程实例主键集合
      * @return 实际删除的流程实例数量
@@ -184,12 +178,12 @@ public class InstanceAppServiceImpl implements InstanceAppService {
             throw BizException.badRequest("请选择要删除的流程实例");
         }
         ids.forEach(support::requireInstance);
-        instanceDeleteMapper.deleteEventWaitsByInstanceIds(ids);
-        instanceDeleteMapper.deleteUsersByInstanceIds(ids);
-        instanceDeleteMapper.deleteTasksByInstanceIds(ids);
-        instanceDeleteMapper.deleteHisTasksByInstanceIds(ids);
-        if (instanceDeleteMapper.deleteInstancesByInstanceIds(ids) != ids.size()) {
-            throw BizException.badRequest("流程实例批量删除失败");
+        try {
+            if (!FlowEngine.insService().remove(ids)) {
+                throw BizException.badRequest("流程实例批量删除失败");
+            }
+        } catch (FlowException e) {
+            throw BizException.badRequest(e.getMessage());
         }
         return ids.size();
     }

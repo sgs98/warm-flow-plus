@@ -42,4 +42,5 @@ public class TestHisTask implements HisTask {
     private String nodeConfig;
     private String formCustom;
     private String formPath;
+    private Long executionId;
 }

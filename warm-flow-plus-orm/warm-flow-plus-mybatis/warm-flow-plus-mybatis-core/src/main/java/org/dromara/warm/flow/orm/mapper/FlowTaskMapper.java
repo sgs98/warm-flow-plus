@@ -23,42 +23,24 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * 待办任务Mapper接口
+ * 待办任务 Mapper。
  *
  * @author warm
- * @since 2023-03-29
  */
 public interface FlowTaskMapper extends WarmMapper<FlowTask> {
 
-    /**
-     * 根据instanceIds删除
-     *
-     * @param instanceIds 主键
-     * @return 结果
-     */
-    int deleteByInsIds(@Param("instanceIds") Collection<? extends Serializable> instanceIds
-        , @Param("entity") FlowTask entity);
+    int deleteByInsIds(@Param("instanceIds") Collection<? extends Serializable> instanceIds,
+                       @Param("entity") FlowTask entity);
 
-    /**
-     * 逻辑删除
-     *
-     * @param instanceIds 需要删除的数据主键集合
-     * @return 结果
-     */
-    int updateByInsIdsLogic(@Param("instanceIds") Collection<? extends Serializable> instanceIds
-        , @Param("entity") FlowTask entity
-        , @Param("logicDeleteValue") String logicDeleteValue
-        , @Param("logicNotDeleteValue") String logicNotDeleteValue);
+    int updateByInsIdsLogic(@Param("instanceIds") Collection<? extends Serializable> instanceIds,
+                            @Param("entity") FlowTask entity,
+                            @Param("logicDeleteValue") String logicDeleteValue,
+                            @Param("logicNotDeleteValue") String logicNotDeleteValue);
 
-    /**
-     * 根据实例id和节点code查询
-     *
-     * @param instanceId 实例id
-     * @param nodeCodes  节点code
-     * @param entity     实体
-     * @return 结果
-     */
     List<FlowTask> getByInsIdAndNodeCodes(@Param("instanceId") Long instanceId,
                                           @Param("nodeCodes") List<String> nodeCodes,
                                           @Param("entity") FlowTask entity);
+
+    List<FlowTask> selectByScope(@Param("instanceId") Long instanceId, @Param("executionId") Long executionId,
+                                 @Param("nodeCodes") List<String> nodeCodes, @Param("entity") FlowTask entity);
 }

@@ -37,11 +37,12 @@ export function simulateJson(data) {
   })
 }
 
-// 获取流程图
-export function queryFlowChart(id) {
+// 获取流程图（可选 executionId 查看内置子流程某轮 invocation）
+export function queryFlowChart(id, executionId) {
   return request({
     url: urlPrefix + 'warm-flow/query-flow-chart/' + id,
-    method: 'get'
+    method: 'get',
+    params: executionId !== undefined && executionId !== null ? { executionId } : {}
   })
 }
 

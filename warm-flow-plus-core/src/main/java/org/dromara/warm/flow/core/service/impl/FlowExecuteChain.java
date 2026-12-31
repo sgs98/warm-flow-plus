@@ -169,7 +169,7 @@ final class FlowExecuteChain {
         if (!RejectConfig.requiresAtomicExecution(snapshot)) {
             return Optional.empty();
         }
-        boolean pending = RejectReturnRuntime.hasPending(execution.instance);
+        boolean pending = RejectReturnRuntime.hasPending(execution.instance, execution.executionId());
         boolean directReject = SkipType.isReject(skipType) && RejectConfig.parse(
             RejectReturnRuntime.configForNode(snapshot, execution.nowNode.getNodeCode())).isReturnToRejector();
         if (!pending && !directReject) {
@@ -193,7 +193,7 @@ final class FlowExecuteChain {
             return Optional.empty();
         }
         if (pending) {
-            returnIntent = RejectReturnRuntime.find(execution.instance, execution.nowNode.getNodeCode(), execution.task.getId())
+            returnIntent = RejectReturnRuntime.find(execution.instance, execution.executionId(), execution.nowNode.getNodeCode(), execution.task.getId())
                 .orElseThrow(() -> new FlowException("驳回直返运行关联与当前待办不匹配"));
             boolean delegatedOpinion = !execution.intent.isIgnore() && execution.task.getUserList().stream()
                 .anyMatch(user -> UserType.DEPUTE.getKey().equals(user.getType())
@@ -311,6 +311,14 @@ final class FlowExecuteChain {
         // nextNodes 必须与 pathWayData.getTargetNodes() 同一引用：retainJoinPath 可能 clear 后 addAll，
         // 下游（一票否决/监听器）看到的清空后状态依赖该同一性，禁止复制或另行派生
         nextNodes = pathWayData.getTargetNodes();
+        if (SkipType.isReject(skipType) || StringUtils.isNotEmpty(execution.intent.getTargetNodeCode())) {
+            for (Node target : nextNodes) {
+                if (!Objects.equals(execution.nowNode.getScopeNodeCode(), target.getScopeNodeCode())) {
+                    throw new FlowException("不支持跨子流程作用域退回或跳转");
+                }
+            }
+        }
+        // 拆分计数已由 FlowPathResolver 在汇聚吸收后统一按最终目标数更新
 
         // 设置流程图元数据
         execution.instance.setDefJson(FlowEngine.chartService().skipMetadata(pathWayData));
@@ -330,7 +338,7 @@ final class FlowExecuteChain {
         EventArrivalDispatcher.validateBoundaries(execution, arrivalPlan.tasks());
         addTasks = arrivalPlan.tasks();
         if (replayReturnIntent) {
-            RejectReturnRuntime.remove(execution.instance, execution.nowNode.getNodeCode(), execution.task.getId());
+            RejectReturnRuntime.remove(execution.instance, execution.executionId(), execution.nowNode.getNodeCode(), execution.task.getId());
         }
         // 新 taskId 确定后，在最新状态图上写入 / 消费；随后与任务、历史、用户同事务落库。
         if (returnIntent != null || rejectTargetCode != null) {
@@ -338,11 +346,11 @@ final class FlowExecuteChain {
             Task target = addTasks.get(0);
             if (returnIntent != null) {
                 AssertUtil.isTrue(!returnIntent.returnNodeCode().equals(target.getNodeCode()), "驳回直返目标发生变化");
-                RejectReturnRuntime.remove(execution.instance, execution.nowNode.getNodeCode(), execution.task.getId());
+                RejectReturnRuntime.remove(execution.instance, execution.executionId(), execution.nowNode.getNodeCode(), execution.task.getId());
                 directReturnTaskId = target.getId();
             } else {
                 AssertUtil.isTrue(!rejectTargetCode.equals(target.getNodeCode()), "驳回目标在预校验后发生变化");
-                RejectReturnRuntime.put(execution.instance, rejectTargetCode, target.getId(), execution.task.getId(),
+                RejectReturnRuntime.put(execution.instance, execution.executionId(), rejectTargetCode, target.getId(), execution.task.getId(),
                     execution.nowNode.getNodeCode());
             }
         }
@@ -352,6 +360,7 @@ final class FlowExecuteChain {
             , execution.intent.isNextHandlerAppend());
 
         EventArrivalDispatcher.commit(arrivalPlan);
+        EventArrivalDispatcher.discardTasksInInactiveScopes(addTasks, nextNodes);
         // 执行分派监听器
         ListenerUtil.executeAssignment(execution.contextListener(execution.task, execution.nowNode, nextNodes
             , addTasks));
@@ -366,8 +375,11 @@ final class FlowExecuteChain {
      */
     private Optional<Instance> persistAndFinalize(FlowExecution execution) {
         // 更新流程信息
-        historyHandler.updateFlowInfo(taskService, execution.task, execution.instance, addTasks
-            , execution.intent, skipType, nextNodes);
+        historyHandler.updateFlowInfo(taskService, execution, addTasks, skipType, nextNodes);
+
+        // 当前任务已归档后，再推进内置子流程完成/中断时暂存的父作用域自动节点与自动审批
+        advanceResumedBranches(execution);
+        EmbeddedSubProcessPropagator.firePendingContainerStarts(execution);
 
         // 当前任务已归档：取消附着在该任务上的边界事件等待
         FlowEngine.eventWaitService().cancelByAttachedTaskId(execution.task.getId());
@@ -379,6 +391,8 @@ final class FlowExecuteChain {
 
         // 推进自动节点（服务任务）：临时待办已随本批落库，可复用汇聚判断
         List<Task> autoCreatedTasks = advancer.advance(execution, nextNodes, addTasks);
+        // 自动节点若在本次办理链内完成/中断了内置子流程，其暂存恢复分支同样需在此推进
+        advanceResumedBranches(execution);
 
         // 处理未完成的任务，当流程完成，还存在待办任务未完成，转历史任务，状态完成。
         taskService.handUndoneTask(execution.instance);
@@ -397,6 +411,21 @@ final class FlowExecuteChain {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * 推进当前执行聚合上暂存的内置子流程父作用域恢复分支。
+     *
+     * @param execution 流程执行作用域
+     */
+    private void advanceResumedBranches(FlowExecution execution) {
+        List<FlowExecution.ResumedBranch> branches;
+        while (!(branches = execution.drainResumedBranches()).isEmpty()) {
+            for (FlowExecution.ResumedBranch branch : branches) {
+                EmbeddedSubProcessPropagator.advanceResumed(execution, branch.executionId()
+                    , branch.nextNodes(), branch.tasks());
+            }
+        }
     }
 
     /**

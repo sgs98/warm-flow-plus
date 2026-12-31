@@ -79,7 +79,6 @@ public interface InsService extends IWarmService<Instance> {
      */
     Instance startByTimer(String businessId, Long definitionId, String nodeCode
         , Map<String, Object> payload, WorkflowContext context);
-
     /**
      * 按实例主键 + 消息名称触发等待中的消息事件。
      * <p>
@@ -111,6 +110,19 @@ public interface InsService extends IWarmService<Instance> {
      * @return 抛出成功返回 {@code true}
      */
     boolean throwError(Long instanceId, String errorCode, String errorMessage);
+
+    /**
+     * 实例级抛出流程错误，支持在同一实例多个活跃子流程作用域时按 executionId 定向触发。
+     *
+     * @param instanceId   流程实例主键
+     * @param errorCode    错误码
+     * @param errorMessage 错误描述
+     * @param executionId  可选执行作用域 ID
+     * @return 抛出成功返回 {@code true}
+     */
+    default boolean throwError(Long instanceId, String errorCode, String errorMessage, Long executionId) {
+        return throwError(instanceId, errorCode, errorMessage);
+    }
 
     /**
      * 根据实例ids，删除流程

@@ -1,3 +1,26 @@
+import { mergeDefConfig } from './subProcess.js'
+
+// designerGroups：已下线「视觉分组」功能的历史遗留键，旧定义试运行前仍剥离
+const DESIGNER_ONLY_DEF_CONFIG_KEYS = ['subProcessLayouts', 'designerGroups']
+
+/**
+ * 试运行草稿只保留引擎语义配置；子流程折叠布局和视觉分组是纯设计器元数据，
+ * 后端试运行不识别定义级扩展配置，透传会导致带布局记录的流程无法试运行。
+ */
+export const stripDesignerDefConfig = (defConfig) => {
+  if (!defConfig) return defConfig
+  let parsed
+  try {
+    parsed = typeof defConfig === 'string' ? JSON.parse(defConfig) : defConfig
+  } catch (e) {
+    return defConfig
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defConfig
+  const next = { ...parsed }
+  DESIGNER_ONLY_DEF_CONFIG_KEYS.forEach(key => { delete next[key] })
+  return JSON.stringify(next)
+}
+
 const NODE_TYPE_MAP = {0: 'start', 1: 'between', 2: 'end', 3: 'serial', 4: 'parallel', 5: 'inclusive', 6: 'service'}
 
 // 各设计器模型下节点的默认尺寸 [宽, 高]：用于判断连线标签是否压在节点上
@@ -80,6 +103,10 @@ export const json2LogicFlowJson = (definition) => {
   graphData.ext = definition.ext
   // 流程定义配置（flow_definition.def_config）：自动审批等引擎配置，设计器原样透传
   graphData.defConfig = definition.defConfig
+  // 运行图附带的执行作用域 invocation 摘要（只读透传）
+  if (definition.executions) {
+    graphData.executions = definition.executions
+  }
 
   if (!definition.nodeList) {
     return graphData;
@@ -146,6 +173,10 @@ export const json2LogicFlowJson = (definition) => {
       lfNode.properties.eventName = node.eventName
       lfNode.properties.attachedToNodeCode = node.attachedToNodeCode
       lfNode.properties.interrupting = node.interrupting
+      // 内置子流程作用域：根流程节点为空
+      if (node.scopeNodeCode) {
+        lfNode.properties.scopeNodeCode = node.scopeNodeCode
+      }
       lfNode.properties.ext = {};
       if (node.ext && typeof node.ext === "string") {
         try {
@@ -262,14 +293,27 @@ export const logicFlowJsonToWarmFlow = (data) => {
    * @returns
    */
   const getCoordinate = (edge) => {
+    // 折点缺失（如仿钉钉未下钻子画布内的边 / 模式转换后尚未路由的边）时按端点坐标退化，
+    // 后端保存 / 回显都可用；重新进入子画布或画布渲染会自动重算精确折点
+    let points = Array.isArray(edge.pointsList) ? edge.pointsList : []
+    if (points.length === 0) {
+      const source = data.nodes.find(node => node.id === edge.sourceNodeId)
+      const target = data.nodes.find(node => node.id === edge.targetNodeId)
+      if (source && target) {
+        points = [{ x: source.x, y: source.y }, { x: target.x, y: target.y }]
+      }
+    }
     let coordinate = ''
-    for (let i = 0; i < edge.pointsList.length; i++) {
-      coordinate = coordinate + parseInt(edge.pointsList[i].x) + ',' + parseInt(edge.pointsList[i].y)
-      if (i !== edge.pointsList.length - 1) {
+    for (let i = 0; i < points.length; i++) {
+      coordinate = coordinate + parseInt(points[i].x) + ',' + parseInt(points[i].y)
+      if (i !== points.length - 1) {
         coordinate = coordinate + ';'
       }
     }
-    if (edge.text) {
+    if (!coordinate) {
+      return ''
+    }
+    if (edge.text && Number.isFinite(edge.text.x) && Number.isFinite(edge.text.y)) {
       coordinate = coordinate + '|' + parseInt(edge.text.x) + ',' + parseInt(edge.text.y)
     }
     return coordinate
@@ -288,8 +332,12 @@ export const logicFlowJsonToWarmFlow = (data) => {
   definition.listenerPath = data.listenerPath
   // 流程定义扩展属性：设计器仅透传，ext 归业务系统
   definition.ext = data.ext
-  // 流程定义配置：自动审批等引擎配置由设计器维护
-  definition.defConfig = data.defConfig
+  // 流程定义配置：按 JSON 对象合并保留 autoPass 等未知键，不整体覆盖
+  if (data.defConfig !== undefined && data.defConfig !== null && data.defConfig !== '') {
+    definition.defConfig = mergeDefConfig(data.defConfig)
+  } else if (data.defConfig !== undefined) {
+    definition.defConfig = data.defConfig
+  }
   // 流程节点
   data.nodes.forEach(anyNode => {
     let node = {}
@@ -327,10 +375,16 @@ export const logicFlowJsonToWarmFlow = (data) => {
     }
     node.handlerType = anyNode.properties.handlerType
     node.handlerPath = anyNode.properties.handlerPath
-    // 服务任务节点配置：设计器只做字符串透传，后端保存 / 运行期解析
+    // 服务任务 / 内置子流程节点配置：设计器只做字符串透传，后端保存 / 运行期解析
     if (anyNode.properties.nodeConfig !== undefined && anyNode.properties.nodeConfig !== null
         && anyNode.properties.nodeConfig !== '') {
-      node.nodeConfig = anyNode.properties.nodeConfig
+      node.nodeConfig = typeof anyNode.properties.nodeConfig === 'string'
+        ? anyNode.properties.nodeConfig
+        : JSON.stringify(anyNode.properties.nodeConfig)
+    }
+    // 内置子流程作用域：根流程节点不写 scopeNodeCode
+    if (anyNode.properties.scopeNodeCode) {
+      node.scopeNodeCode = anyNode.properties.scopeNodeCode
     }
     // 事件节点字段：无 eventType 的普通节点不写入，保持旧流程 json 结构不变
     if (anyNode.properties.eventType) {

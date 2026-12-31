@@ -22,6 +22,7 @@ import org.dromara.warm.flow.core.dto.PathWayData;
 import org.dromara.warm.flow.core.entity.*;
 import org.dromara.warm.flow.core.enums.EventType;
 import org.dromara.warm.flow.core.enums.NodeType;
+import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.enums.SkipType;
 import org.dromara.warm.flow.core.utils.*;
 
@@ -77,6 +78,8 @@ final class FlowRevokeChain {
      */
     private List<Task> addTasks;
     private ArrivalPlan arrivalPlan;
+    private Long rootScopeId;
+    private boolean revokeReconfiguring;
 
     /**
      * @param taskService 任务服务
@@ -112,6 +115,17 @@ final class FlowRevokeChain {
         AssertUtil.isTrue(RejectReturnRuntime.hasPending(execution.instance),
             "持有驳回直返关联的实例不支持撤回");
         taskList = taskService.getByInsId(instanceId);
+        List<ExecutionScope> instanceScopes = FlowEngine.executionScopeService() == null
+            ? new ArrayList<>() : FlowEngine.executionScopeService().listByInstanceId(instanceId);
+        for (ExecutionScope scope : instanceScopes) {
+            if (scope.getParentExecutionId() == null
+                && org.dromara.warm.flow.core.constant.FlowCons.EXECUTION_TYPE_ROOT.equals(scope.getExecutionType())
+                && org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_ACTIVE.equals(scope.getStatus())) {
+                rootScopeId = scope.getId();
+                execution.setExecutionId(rootScopeId);
+                break;
+            }
+        }
         // 撤回前记录「是否存在等待事件」：等待事件实例没有普通待办也允许撤回。
         // 实际取消延后到新到达路径完成预解析后，失败时保持旧等待可用。
         waitingEventInstance = CollUtil.isNotEmpty(
@@ -148,7 +162,7 @@ final class FlowRevokeChain {
     private Optional<Instance> route(FlowExecution execution) {
         // 获取开始节点
         Node startNode = StreamUtils.filterOne(execution.loadCombine().getAllNodes()
-            , node -> NodeType.isStart(node.getNodeType()));
+            , node -> NodeType.isStart(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode()));
         // 获取下一个节点，如果是网关节点，则重新获取后续节点
         pathWayData = new PathWayData().setInsId(instanceId).setSkipType(SkipType.REJECT.getKey());
         // 从开始节点起重新解析：补开始节点与首跳节点的默认流程变量，撤回后重走才不会缺变量
@@ -168,7 +182,8 @@ final class FlowRevokeChain {
         nextNodes = FlowEngine.nodeService().getNextByCheckGateway(execution.intent.getVariables(), nextNode
             , pathWayData, execution.loadCombine());
         pathWayData.getTargetNodes().addAll(nextNodes);
-        // 设置流程图元数据
+        // 撤回会取消全部内置子流程作用域，先重置旧 invocation 的内部节点状态，再合并根路径元数据
+        pathWayData.setDefJson(FlowEngine.chartService().resetSubProcessScopes(execution.instance.getDefJson()));
         execution.instance.setDefJson(FlowEngine.chartService().skipMetadata(pathWayData));
         return Optional.empty();
     }
@@ -212,6 +227,22 @@ final class FlowRevokeChain {
      * @return 空表示继续执行后续步骤
      */
     private Optional<Instance> persist(FlowExecution execution) {
+        ExecutionScopeCoordinator coordinator = new ExecutionScopeCoordinator();
+        if (rootScopeId != null) {
+            if (!coordinator.enterReconfiguring(rootScopeId)) {
+                throw new FlowException("执行作用域状态已变化，撤回未执行，请重试");
+            }
+            revokeReconfiguring = true;
+            for (ExecutionScope scope : FlowEngine.executionScopeService().listByInstanceId(instanceId)) {
+                if (scope.getParentExecutionId() != null
+                    && !org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_COMPLETED.equals(scope.getStatus())
+                    && !org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_CANCELLED.equals(scope.getStatus())) {
+                    coordinator.cancelTree(scope.getId(),
+                        org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_CANCELLED
+                        , (canceled, ownerTask) -> EmbeddedSubProcessPropagator.fireContainerCancel(execution, canceled, ownerTask));
+                }
+            }
+        }
         List<User> users = CollUtil.isEmpty(addTasks) ? new ArrayList<>()
             : FlowEngine.userService().taskAddUsers(addTasks);
         if (CollUtil.isNotEmpty(taskList)) {
@@ -233,11 +264,17 @@ final class FlowRevokeChain {
         // 新待办落库后再提交捕获等待 / 边界等待，随后由实例更新写入等待节点位置。
         // 旧等待已在 buildTasks 中取消，顺序不能颠倒，否则新等待会被一并取消。
         EventArrivalDispatcher.commit(arrivalPlan);
+        EventArrivalDispatcher.discardTasksInInactiveScopes(addTasks, nextNodes);
         // 到达节点：按 node_config.copy 自动抄送
         CopyAdvancer.copyOnArrival(addTasks, execution.instance, execution.intent);
         FlowEngine.insService().updateById(execution.instance);
         // 保存下一个待办任务的权限人
         FlowEngine.userService().saveBatch(users);
+        EmbeddedSubProcessPropagator.firePendingContainerStarts(execution);
+        if (revokeReconfiguring && rootScopeId != null
+            && !coordinator.exitReconfiguring(rootScopeId, Math.max(1, nextNodes.size()))) {
+            throw new FlowException("执行作用域状态已变化，撤回提交失败");
+        }
         return Optional.empty();
     }
 

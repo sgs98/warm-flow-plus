@@ -25,12 +25,17 @@ public class EventWaitMemDao extends InMemoryDao<EventWait> implements FlowEvent
         super(entityFactory, log);
     }
 
+    private boolean isEventKind(EventWait row) {
+        return row != null && (row.getWaitKind() == null || EventCons.WAIT_KIND_EVENT.equals(row.getWaitKind()));
+    }
+
     @Override
     public List<EventWait> selectWaitingDue(Date now, Date cursorAt, Long cursorId, int limit) {
         log.add(name() + ".selectWaitingDue[now=" + now + "]");
         List<EventWait> result = new ArrayList<>();
         for (EventWait row : sortedByDue()) {
-            if (!EventCons.STATUS_WAITING.equals(row.getStatus())
+            if (!isEventKind(row)
+                || !EventCons.STATUS_WAITING.equals(row.getStatus())
                 || row.getNextTriggerAt() == null
                 || row.getNextTriggerAt().after(now)) {
                 continue;
@@ -50,7 +55,8 @@ public class EventWaitMemDao extends InMemoryDao<EventWait> implements FlowEvent
         log.add(name() + ".selectRetryDue[now=" + now + "]");
         List<EventWait> result = new ArrayList<>();
         for (EventWait row : sortedByRetry()) {
-            if (!EventCons.STATUS_RETRY.equals(row.getStatus())
+            if (!isEventKind(row)
+                || !EventCons.STATUS_RETRY.equals(row.getStatus())
                 || row.getRetryAt() == null
                 || row.getRetryAt().after(now)) {
                 continue;
@@ -106,7 +112,8 @@ public class EventWaitMemDao extends InMemoryDao<EventWait> implements FlowEvent
         log.add(name() + ".selectExpired[now=" + now + "]");
         List<EventWait> result = new ArrayList<>();
         for (EventWait row : store.values()) {
-            if (EventCons.STATUS_RUNNING.equals(row.getStatus())
+            if (isEventKind(row)
+                && EventCons.STATUS_RUNNING.equals(row.getStatus())
                 && row.getLockUntil() != null && row.getLockUntil().before(now)) {
                 result.add(copyOf(row));
             }
@@ -379,6 +386,9 @@ public class EventWaitMemDao extends InMemoryDao<EventWait> implements FlowEvent
         List<String> eventTypes = condition.resolveEventTypes();
         List<EventWait> result = new ArrayList<>();
         for (EventWait row : store.values()) {
+            if (!isEventKind(row)) {
+                continue;
+            }
             if (!inList(definitionIds, row.getDefinitionId()) || !inList(instanceIds, row.getInstanceId())
                 || !inList(eventTypes, row.getEventType())
                 || !inList(condition.getTriggerTypes(), row.getTriggerType())
@@ -483,6 +493,36 @@ public class EventWaitMemDao extends InMemoryDao<EventWait> implements FlowEvent
                 Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(EventWait::getId));
         return rows;
+    }
+
+    @Override
+    public List<EventWait> selectByScope(Long instanceId, Long executionId, String waitKind) {
+        log.add(name() + ".selectByScope[instanceId=" + instanceId + ",executionId=" + executionId + ",kind=" + waitKind + "]");
+        List<EventWait> result = new ArrayList<>();
+        for (EventWait row : store.values()) {
+            if (!java.util.Objects.equals(row.getInstanceId(), instanceId)
+                || !java.util.Objects.equals(row.getExecutionId(), executionId)) {
+                continue;
+            }
+            if (waitKind != null) {
+                if (EventCons.WAIT_KIND_EVENT.equals(waitKind) && !isEventKind(row)) {
+                    continue;
+                }
+                if (!EventCons.WAIT_KIND_EVENT.equals(waitKind) && !waitKind.equals(row.getWaitKind())) {
+                    continue;
+                }
+            }
+            result.add(copyOf(row));
+        }
+        return result;
+    }
+
+    @Override
+    public int cancelByExecutionId(Long instanceId, Long executionId, Date now, Long excludedWaitId) {
+        log.add(name() + ".cancelByExecutionId[instanceId=" + instanceId + ",executionId=" + executionId + "]");
+        return cancelRows(row -> java.util.Objects.equals(row.getInstanceId(), instanceId)
+            && java.util.Objects.equals(row.getExecutionId(), executionId)
+            && !row.getId().equals(excludedWaitId), now);
     }
 
     /**

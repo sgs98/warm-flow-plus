@@ -21,6 +21,11 @@ public class InstanceMemDao<T extends Instance> extends InMemoryDao<T> implement
         super(factory, log);
     }
 
+    @Override
+    public synchronized int save(T entity) {
+        return super.save(entity);
+    }
+
     /**
      * 按流程定义 ID 集合查询流程实例。
      */

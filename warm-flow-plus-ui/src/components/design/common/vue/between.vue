@@ -15,11 +15,11 @@
         </button>
         <div ref="tabsScroller" class="modern-tabs" @scroll="updateTabsScrollState" @wheel="handleTabsWheel">
           <div
-            v-for="(item, index) in tabsList"
+            v-for="(item, index) in visibleTabs"
             :key="item.name"
             class="modern-tab-item"
             :class="{ 'is-active': tabsValue === item.name, 'is-ext-tab': index >= 3 }"
-            @click="tabsValue = item.name; handleTabChange(item.name)"
+            @click="selectTab(item.name)"
           >
             <svg class="tab-icon" viewBox="0 0 24 24"><path :d="item.iconPath || TAB_ICONS.ext" fill="currentColor"/></svg>
             <span class="tab-label">{{ item.label }}</span>
@@ -50,7 +50,7 @@
           <div class="base-settings-content">
         <form-section title="基础信息" :summary="baseInfoSummary">
         <el-form-item label="节点编码：" prop="nodeCode">
-          <el-input v-model="form.nodeCode" :disabled="disabled"></el-input>
+          <el-input v-model="form.nodeCode" :disabled="disabled || isEmbeddedContainer"></el-input>
         </el-form-item>
         <el-form-item label="节点名称：" prop="nodeName">
           <el-input v-model="form.nodeName" :disabled="disabled"></el-input>
@@ -60,10 +60,60 @@
         </el-form-item>
         </form-section>
 
+        <!-- 经典模式：内置子流程容器由画布拖入 / 右键转换创建，属性面板只在选中容器时只读展示结构信息 -->
+        <form-section v-if="isClassicDesigner && isEmbeddedContainer" title="内置子流程" :summary="embeddedSectionSummary" ref="embeddedSection" :default-open="true">
+          <div v-if="embeddedError" class="sub-process-error">{{ embeddedError }}</div>
+          <embedded-sub-process-config
+            ref="embeddedConfigRef"
+            :model-value="form.nodeConfig?.embeddedSubProcess || {}"
+            :node-id="form.nodeCode || nodeId"
+            :nodes="nodes"
+            :member-count="form._memberCount || form._embeddedCount || 0"
+          />
+        </form-section>
+
+        <!-- 仿钉钉模式：保留属性面板内的子流程角色切换 -->
+        <form-section v-if="!isClassicDesigner" title="子流程" :summary="subProcessSummary" ref="subProcessSection" :default-open="isEmbeddedContainer">
+          <div class="sub-process-role">
+            <div class="sub-process-role-row">
+              <span class="sub-process-role-label">子流程类型：</span>
+              <div class="radio-card-group completion-way-group sub-process-role-group">
+                <label
+                  class="radio-card-item"
+                  :class="{ 'is-checked': !isEmbeddedContainer, 'is-disabled': disabled }"
+                  @click="setSubProcessRole('none')"
+                >
+                  <span class="radio-card-dot"></span>
+                  <span class="radio-card-text">普通审批</span>
+                </label>
+                <label
+                  class="radio-card-item"
+                  :class="{ 'is-checked': isEmbeddedContainer, 'is-disabled': disabled }"
+                  @click="setSubProcessRole('embedded')"
+                >
+                  <span class="radio-card-dot"></span>
+                  <span class="radio-card-text">内置子流程</span>
+                </label>
+              </div>
+            </div>
+            <div v-if="form.eventType" class="field-hint sub-process-role-tip">事件节点不能同时配置子流程，请先在下方清除事件类型</div>
+            <div v-if="subProcessError" class="sub-process-error sub-process-role-tip">{{ subProcessError }}</div>
+          </div>
+          <embedded-sub-process-config
+            v-if="isEmbeddedContainer"
+            ref="embeddedConfigRef"
+            :model-value="form.nodeConfig?.embeddedSubProcess || {}"
+            :node-id="form.nodeCode || nodeId"
+            :nodes="nodes"
+            :member-count="form._memberCount || form._embeddedCount || 0"
+          />
+        </form-section>
+
         <!-- 事件属性：中间节点选择事件类型后成为独立事件节点；固定开始 / 结束面板不含本区域。
              只开放白名单事件（定时 / 消息 / 错误 / 终止），Signal、Conditional、
-             Escalation、Compensation、Cron 等不作为可选项。 -->
-        <form-section title="事件" :summary="eventSectionSummary" ref="eventSection" :default-open="isEventNode">
+             Escalation、Compensation、Cron 等不作为可选项。
+             经典模式下内置容器不承载事件；仿钉钉模式沿用原有互斥切换行为。 -->
+        <form-section v-if="!isClassicDesigner || !isEmbeddedContainer" title="事件" :summary="eventSectionSummary" ref="eventSection" :default-open="isEventNode">
         <el-form-item label="事件类型：" prop="eventType">
           <el-select v-model="form.eventType" placeholder="选择后成为事件节点" clearable :disabled="disabled" @change="handleEventTypeChange">
             <el-option-group v-for="group in eventTypeGroups" :key="group.label" :label="group.label">
@@ -160,7 +210,7 @@
         </template>
         </form-section>
 
-        <form-section title="完成方式" :summary="collaborativeWaySummary" ref="completionSection">
+        <form-section v-if="!isEmbeddedContainer" title="完成方式" :summary="collaborativeWaySummary" ref="completionSection">
         <el-form-item label="完成方式：" prop="collaborativeWay">
           <div class="radio-card-group completion-way-group">
             <label
@@ -345,7 +395,7 @@
         <!-- 抄送：流程到达该节点时把这条待办抄送给这些人。
              只写留痕（flow_his_task + flow_user，类型 4），不产生待办、不改流程状态，也不走协作方式。
              只有会产生待办的节点才有抄送——事件节点（含边界事件，画布上是圆圈）不产生待办，不开放该配置。 -->
-        <form-section v-if="!isEventNode" title="抄送" :summary="copySummary" :default-open="false">
+        <form-section v-if="!isEventNode && !isEmbeddedContainer" title="抄送" :summary="copySummary" :default-open="false">
         <el-form-item label="抄送人：">
           <div class="copy-picker">
             <div class="copy-tags" v-if="copyHandlerRows.length > 0">
@@ -368,7 +418,7 @@
         </el-form-item>
         </form-section>
 
-        <form-section title="表单" :summary="formSummary" :default-open="false">
+        <form-section v-if="!isEmbeddedContainer" title="表单" :summary="formSummary" :default-open="false">
         <!-- 自定义表单 - 卡片式单选 -->
         <el-form-item label="自定义表单：" prop="formCustom">
           <div class="radio-card-group radio-card-sm">
@@ -499,7 +549,7 @@
                           </el-form-item>
                       </template>
                   </el-table-column>
-                  <el-table-column prop="handlerName" label="权限名称"></el-table-column>
+                  <el-table-column prop="handlerName" label="权限名称" show-overflow-tooltip></el-table-column>
                   <el-table-column label="操作" :width="isMobile ? undefined : 65" align="center" v-if="!disabled">
                       <template #default="scope">
                           <el-button link size="small" type="danger" v-if="!disabled" :icon="Delete" @click="delPermission(scope.$index)"/>
@@ -539,7 +589,7 @@
     <el-dialog title="人员选择" v-if="userVisible" v-model="userVisible" :width="isMobile ? '96%' : '80%'" append-to-body
       class="person-select-dialog" :class="{ 'mobile-user-dialog': isMobile }"
     >
-      <selectUser v-model:selectUser="form.permissionFlag" v-model:userVisible="userVisible" :permissionRows="permissionRows" @handleUserSelect="handleUserSelect"></selectUser>
+      <selectUser :selectUser="permissionIds" v-model:userVisible="userVisible" :permissionRows="permissionRows" @handleUserSelect="handleUserSelect"></selectUser>
     </el-dialog>
 
     <!-- 抄送人：复用同一套人员选择器，结果写 node_config.copy.handlers -->
@@ -566,7 +616,13 @@ import nodeExtList from "./nodeExtList";
 import formSection from "./formSection";
 import listenerConfig from "./listenerConfig";
 import nodeVariables from "./nodeVariables";
-import {getPreviousNodes} from "@/components/design/common/js/tool.js";
+import embeddedSubProcessConfig from "./embeddedSubProcessConfig";
+import {
+  containerDepth,
+  ensureEmbeddedInternalNodes,
+  removeEmbeddedSubtree
+} from "@/components/design/common/js/subProcess.js";
+import {getPreviousNodes, isClassics} from "@/components/design/common/js/tool.js";
 import {groupSignSummary, normalizeGroupSign, serializeGroupSign, validateGroupSign} from "../js/groupSign.js";
 import {isManagedRejectSection, isParallelBranchNode, isParallelReplayInterval, readRejectReturn, writeRejectReturn, RETURN_TO_REJECTOR} from "../js/rejectReturn.js";
 const { proxy } = getCurrentInstance();
@@ -604,7 +660,20 @@ const props = defineProps({
           return []
       }
   },
+  lf: {
+    type: Object,
+    default () {
+      return null
+    }
+  },
+  // 设计器模型（CLASSICS / MIMIC）：经典模式用画布拖拽建容器，仿钉钉模式沿用属性面板内切换
+  designModel: {
+    type: String,
+    default: ''
+  }
 });
+
+const isClassicDesigner = computed(() => isClassics(props.designModel));
 
 const tabsValue = ref("1");
 // 节点扩展属性折叠状态（默认收起）
@@ -621,6 +690,21 @@ const tabsList = ref([
   { label: "基础设置", name: "1", iconPath: TAB_ICONS.base },
   { label: "办理人设置", name: "2", iconPath: TAB_ICONS.handler },
 ]);
+// 内置子流程容器：经典模式由画布拖入 / 右键转换创建（只读展示），仿钉钉模式沿用属性面板内切换
+const isEmbeddedContainer = computed(() => {
+  const config = form.value.nodeConfig;
+  return !!(config && typeof config === 'object'
+    && config.embeddedSubProcess && typeof config.embeddedSubProcess === 'object');
+});
+const embeddedError = ref('');
+const subProcessError = ref('');
+const visibleTabs = computed(() => tabsList.value.filter(item =>
+  !(isEmbeddedContainer.value && item.name === '2')));
+const embeddedSectionSummary = computed(() => {
+  const embedded = form.value.nodeConfig?.embeddedSubProcess;
+  return embedded?.startNodeCode && embedded?.endNodeCode ? '结构只读' : '未配置完整';
+});
+const subProcessSummary = computed(() => isEmbeddedContainer.value ? '内置子流程' : '普通审批');
 const tabsScroller = ref(null);
 const tabsOverflow = ref(false);
 const canScrollTabsLeft = ref(false);
@@ -762,7 +846,7 @@ const baseExtSummary = computed(() => {
 const EXT_META_KEY = '__extMeta';
 
 /** 引擎保留的节点配置键：默认变量、服务任务、事件、抄送、组签与说明元数据，不参与自定义 KV 行 */
-const NODE_CONFIG_RESERVED_KEYS = ['variables', '__variableMeta', 'serviceTask', 'event', 'copy', 'groupSign', EXT_META_KEY];
+const NODE_CONFIG_RESERVED_KEYS = ['variables', '__variableMeta', 'serviceTask', 'event', 'copy', 'groupSign', 'embeddedSubProcess', EXT_META_KEY];
 
 function isReservedNodeConfigKey(key, config) {
   if (key === 'reject') return isManagedRejectSection(config.reject);
@@ -851,7 +935,7 @@ function syncNodeConfig() {
     }
   });
   // 这些段由其它面板维护，编辑扩展属性时只透传，避免互相覆盖
-  ['variables', '__variableMeta', 'serviceTask', 'event', 'copy', 'groupSign'].forEach(key => {
+  ['variables', '__variableMeta', 'serviceTask', 'event', 'copy', 'groupSign', 'embeddedSubProcess'].forEach(key => {
     if (previous[key] !== undefined) {
       config[key] = previous[key];
     }
@@ -1405,56 +1489,62 @@ function getNodeRatioDescription() {
   return descriptions[form.value.nodeRatioType] || '请输入';
 }
 
-// 删除办理人
-function delPermission(index) {
-  form.value.permissionFlag.splice(index, 1);
-  permissionRows.value.splice(index, 1);
-}
-// 添加办理人
-function addPermission() {
-  form.value.permissionFlag.push("");
-  permissionRows.value.push({ storageId: "", handlerName: "" });
-}
-
 // 发起人办理人标识：引擎创建任务时会替换为流程实例发起人（FlowCons.WARMFLOWINITIATOR）
 const INITIATOR_FLAG = "warmFlowInitiator";
 const INITIATOR_NAME = "发起人（流程发起人）";
 
-// 快捷添加发起人：办理人配置为发起人，实现"谁发起、谁提交"
+// 切换节点时父面板原地覆盖 form：画布传入 @@ 字符串或空值，表格编辑后写回数组。
+const permissionIds = computed(() => {
+  const flag = form.value.permissionFlag;
+  if (Array.isArray(flag)) return flag;
+  return typeof flag === 'string' && flag ? flag.split('@@') : [];
+});
+
+function permissionRowsMatch(ids) {
+  return ids.length === permissionRows.value.length && ids.every((id, i) => id === permissionRows.value[i].storageId);
+}
+
+function permissionLabel(id) {
+  return id === INITIATOR_FLAG ? INITIATOR_NAME : id;
+}
+
+watch([() => props.nodeId, permissionIds], ([nodeId, ids], [previousId]) => {
+  // 自己写回的数组无需重建表格，保留选择器给出的名称和手填行。
+  if (nodeId === previousId && permissionRowsMatch(ids)) return;
+  userVisible.value = false;
+  permissionRows.value = ids.map(storageId => ({ storageId, handlerName: permissionLabel(storageId) }));
+  if (tabsValue.value === '2') getHandlerFeedback();
+}, { immediate: true });
+
+function syncPermissionFlag() {
+  if (permissionRowsMatch(permissionIds.value)) return;
+  form.value.permissionFlag = permissionRows.value.map(row => row.storageId);
+}
+
+function delPermission(index) {
+  permissionRows.value.splice(index, 1);
+  syncPermissionFlag();
+}
+
+function addPermission() {
+  permissionRows.value.push({ storageId: '', handlerName: '' });
+}
+
 function addInitiator() {
-  if (!Array.isArray(form.value.permissionFlag)) {
-    form.value.permissionFlag = [];
-  }
-  if (form.value.permissionFlag.some(flag => flag === INITIATOR_FLAG)) return;
-  form.value.permissionFlag.push(INITIATOR_FLAG);
+  if (permissionRows.value.some(row => row.storageId === INITIATOR_FLAG)) return;
   permissionRows.value.push({ storageId: INITIATOR_FLAG, handlerName: INITIATOR_NAME });
+  syncPermissionFlag();
 }
-// 办理人手动输入，失焦获取权限名称
+
 function inputBlur(event, index) {
-  form.value.permissionFlag[index] = event.target.value;
+  const row = permissionRows.value[index];
+  if (!row || row.storageId !== event.target.value || row.storageId === permissionIds.value[index]) return;
+  row.handlerName = permissionLabel(row.storageId);
+  syncPermissionFlag();
+  getHandlerFeedback();
 }
 
-// 添加在其他函数后面
-function handleTabChange(activeTabName) {
-    // 可以根据不同的 tab 做相应处理
-    switch(activeTabName) {
-        case '1':
-            // 基础设置 tab
-            break;
-        case '2':
-            // 办理人设置 tab
-            getHandlerFeedback()
-            break;
-        default:
-            // 自定义 tab
-            break;
-    }
-}
-
-/** 选择角色权限范围触发 */
-function getPermissionFlag() {
-  const pf = form.value.permissionFlag;
-  form.value.permissionFlag = (typeof pf === 'string' && pf) ? pf.split("@@") : [""];
+function initListenerRows() {
   if (form.value.listenerType && typeof form.value.listenerType === 'string') {
     const listenerTypes = form.value.listenerType.split(",");
     const lp = form.value.listenerPath;
@@ -1486,20 +1576,18 @@ function getHandlerDict() {
 }
 
 
-/** 办理人权限名称回显 */
+/** 回显只补名称，不让接口返回顺序、缺失项或旧节点的响应改变办理人。 */
 async function getHandlerFeedback() {
-  if (form.value.permissionFlag) {
-      let permissionFlag = form.value.permissionFlag;
-      handlerFeedback({storageIds: permissionFlag}).then(response => {
-          if (response.code === 200 && response.data) {
-            const resolved = response.data || [];
-            // 后端解析不到的标识（如发起人 warmFlowInitiator）补充占位行，避免表格丢行
-            const missing = (Array.isArray(permissionFlag) ? permissionFlag : [])
-              .filter(id => id && !resolved.some(row => row.storageId === id))
-              .map(id => ({ storageId: id, handlerName: id === INITIATOR_FLAG ? INITIATOR_NAME : id }));
-            permissionRows.value = [...resolved, ...missing];
-          }
-    });
+  const rows = permissionRows.value;
+  const storageIds = rows.map(row => row.storageId).filter(Boolean);
+  if (!storageIds.length) return;
+  // 请求层已提示错误；回显失败也保留当前节点的可编辑行。
+  const response = await handlerFeedback({ storageIds }).catch(() => null);
+  if (rows !== permissionRows.value || response?.code !== 200 || !Array.isArray(response.data)) return;
+  const names = new Map(response.data.map(row => [row.storageId, row.handlerName]));
+  for (const row of rows) {
+    const name = names.get(row.storageId);
+    if (name) row.handlerName = name;
   }
 }
 
@@ -1554,12 +1642,8 @@ function initUser() {
 
 // 获取选中用户数据
 function handleUserSelect(checkedItemList) {
-  form.value.permissionFlag = checkedItemList.map(e => {
-    return e.storageId;
-  }).filter(n => n);
-
-  // 办理人表格展示
-  permissionRows.value = checkedItemList;
+  permissionRows.value = checkedItemList.filter(row => row.storageId);
+  syncPermissionFlag();
 }
 
 // ========== 抄送（node_config.copy） ==========
@@ -1803,7 +1887,7 @@ const isMobile = computed(() => {
   return window.innerWidth <= 768;
 });
 
-getPermissionFlag();
+initListenerRows();
 // TODO form 开发中
 // getDefinition();
 
@@ -1827,10 +1911,92 @@ watch(() => JSON.stringify(copyHandlerIds.value), () => {
   loadCopyHandlerNames();
 }, { immediate: true });
 
+// ========== 子流程角色切换（仿钉钉模式）与页签切换 ==========
+function cleanedNodeConfig(extra) {
+  const config = { ...(form.value.nodeConfig && typeof form.value.nodeConfig === 'object'
+    ? form.value.nodeConfig : {}) }
+  Object.keys(extra || {}).forEach(key => {
+    if (extra[key] === undefined) delete config[key]
+    else config[key] = extra[key]
+  })
+  return config
+}
+
+function selectTab(name) {
+  if (name === '2' && isEmbeddedContainer.value) return;
+  tabsValue.value = name;
+  if (name === '2') getHandlerFeedback();
+}
+
+watch(isEmbeddedContainer, (embedded) => {
+  if (embedded && tabsValue.value === '2') {
+    tabsValue.value = '1';
+  }
+});
+
+// 仿钉钉模式保留原有交互：在属性面板内切换「普通审批 / 内置子流程」
+function setSubProcessRole(role) {
+  if (props.disabled || isClassicDesigner.value || role === (isEmbeddedContainer.value ? 'embedded' : 'none')) return;
+  if (role !== 'none' && role !== 'embedded') return;
+  subProcessError.value = '';
+  if (role !== 'none' && form.value.eventType) {
+    subProcessError.value = '事件节点不能同时配置子流程，请先清除事件类型';
+    return;
+  }
+  const previous = isEmbeddedContainer.value ? 'embedded' : 'none';
+  const patch = {};
+  if (role === 'embedded') {
+    const nodeId = form.value.nodeCode || props.nodeId;
+    if (props.lf && containerDepth(props.lf.getGraphData(), props.nodeId || nodeId) > 3) {
+      subProcessError.value = '最多支持 3 层嵌套';
+      return;
+    }
+    const startCode = `${nodeId}_start`;
+    const endCode = `${nodeId}_end`;
+    if (props.nodeId && nodeId !== props.nodeId) {
+      subProcessError.value = '请先切换节点以确认编码修改，再设置内置子流程';
+      return;
+    }
+    if ([startCode, endCode].some(code => props.lf?.getNodeModelById(code))) {
+      subProcessError.value = '内部开始或结束节点编码已被占用，请先调整节点编码';
+      return;
+    }
+    patch.embeddedSubProcess = { startNodeCode: startCode, endNodeCode: endCode };
+    // 与拖入内置子流程保持一致：默认生成内部开始 → 审批 → 结束，避免展开后缺少可办理节点
+    ensureEmbeddedInternalNodes(props.lf, nodeId, startCode, endCode, { withApproval: true });
+  } else {
+    patch.embeddedSubProcess = undefined;
+    if (previous === 'embedded') {
+      removeEmbeddedSubtree(props.lf, form.value.nodeCode || props.nodeId);
+    }
+  }
+  if (role !== 'none') {
+    form.value.eventType = null;
+    form.value.eventName = '';
+    form.value.attachedToNodeCode = null;
+    form.value.interrupting = null;
+    patch.event = undefined;
+  }
+  form.value.nodeConfig = cleanedNodeConfig(patch);
+}
+
+// 仿钉钉模式沿用原有互斥处理：选择事件类型时清除子流程配置
+watch(() => form.value.eventType, (type) => {
+  if (!type || isClassicDesigner.value) return;
+  const config = form.value.nodeConfig;
+  if (config && typeof config === 'object' && config.embeddedSubProcess !== undefined) {
+    removeEmbeddedSubtree(props.lf, form.value.nodeCode || props.nodeId);
+    form.value.nodeConfig = cleanedNodeConfig({ embeddedSubProcess: undefined });
+  }
+});
+
 // 表单必填校验
 // 注意：必须 await 表单校验结果。ElForm 的 validate(callback) 回调是异步的，
 // 旧写法在回调 reject 之前就被 tabsValidate 的 resolve(true) 抢先 resolve，导致校验永远通过。
 async function validate() {
+  const editingHandlers = tabsValue.value === '2';
+  // 输入框内按快捷键保存时不会先触发 blur。
+  if (editingHandlers) syncPermissionFlag();
   tabsValue.value = "1";
   await proxy.$nextTick();
   try {
@@ -1852,6 +2018,22 @@ async function validate() {
     proxy.$refs.completionSection?.open();
     throw false;
   }
+  if (isEmbeddedContainer.value) {
+    const vm = proxy.$refs.embeddedConfigRef;
+    const errors = typeof vm?.validate === 'function' ? vm.validate() : [];
+    if (errors.length > 0) {
+      if (isClassicDesigner.value) {
+        embeddedError.value = errors[0];
+        proxy.$refs.embeddedSection?.open();
+      } else {
+        subProcessError.value = errors[0];
+        proxy.$refs.subProcessSection?.open();
+      }
+      throw false;
+    }
+    embeddedError.value = '';
+    subProcessError.value = '';
+  }
   if (form.value.collaborativeWay === 'group' && groupSignErrors.value.length > 0) {
     throw false;
   }
@@ -1862,7 +2044,9 @@ async function validate() {
       throw false;
     }
   }
-  return tabsValidate();
+  const valid = await tabsValidate();
+  if (valid && editingHandlers) tabsValue.value = '2';
+  return valid;
 }
 
 async function tabsValidate() {
@@ -2733,5 +2917,50 @@ defineExpose({
   .el-form-item__label { display:none!important;width:0!important;min-height:0!important;height:0!important;overflow:hidden!important;padding-right:0!important; }
   .el-form-item__content { margin-left:0!important;display:block!important; }
   .el-table .el-form-item { margin-bottom:0; }
+}
+
+.sub-process-role {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.sub-process-role-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sub-process-role-label {
+  flex: 0 0 96px;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 32px;
+  color: var(--wf-text-primary, #303133);
+}
+
+.sub-process-role-group.completion-way-group {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sub-process-role-tip {
+  margin: 0;
+  padding-left: 104px;
+}
+
+.sub-process-error {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--wf-danger, #f56c6c);
+}
+
+:global(html.dark) .sub-process-role-label {
+  color: var(--wf-text-primary, #e0e0e0);
 }
 </style>

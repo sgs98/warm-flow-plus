@@ -19,6 +19,7 @@
         <result property="flowName" column="flow_name"/>
         <result property="formCustom" column="form_custom"/>
         <result property="formPath" column="form_path"/>
+        <result property="executionId" column="execution_id"/>
         <result property="delFlag" column="del_flag"/>
         <result property="createBy" column="create_by"/>
         <result property="updateBy" column="update_by"/>
@@ -35,6 +36,7 @@
                t.instance_id,
                t.form_custom,
                t.form_path,
+               t.execution_id,
                t.create_time,
                t.update_time,
                t.del_flag,
@@ -73,6 +75,7 @@
             <if test="entity.delFlag != null  and entity.delFlag != ''">and t.del_flag = #{entity.delFlag}</if>
             <if test="entity.createBy != null  and entity.createBy != ''">and t.create_by = #{entity.createBy}</if>
             <if test="entity.updateBy != null  and entity.updateBy != ''">and t.update_by = #{entity.updateBy}</if>
+            <if test="entity.executionId != null">and t.execution_id = #{entity.executionId}</if>
         </where>
     </sql>
 
@@ -92,7 +95,8 @@
         del_flag,
         tenant_id,
         create_by,
-        update_by
+        update_by,
+        execution_id
         )
         values
         <foreach collection="list" item="item" separator=",">
@@ -111,7 +115,8 @@
             #{item.delFlag},
             #{item.tenantId},
             #{item.createBy},
-            #{item.updateBy}
+            #{item.updateBy},
+            #{item.executionId}
             )
         </foreach>
     </sql>
@@ -132,7 +137,8 @@
         del_flag,
         tenant_id,
         create_by,
-        update_by
+        update_by,
+        execution_id
         )
         <foreach collection="list" item="item" separator=" union all">
             select
@@ -150,7 +156,8 @@
             #{item.delFlag},
             #{item.tenantId},
             #{item.createBy},
-            #{item.updateBy}
+            #{item.updateBy},
+            #{item.executionId}
             from dual
         </foreach>
     </sql>
@@ -216,6 +223,24 @@
         <if test="@org.dromara.warm.flow.orm.dao.InstanceRowLock@isCurrentRead()">FOR UPDATE</if>
     </select>
 
+    <select id="selectByScope" resultMap="FlowTaskResult">
+        <include refid="selectVo"/>
+        where t.instance_id = #{instanceId}
+        <choose>
+            <when test="executionId != null">and t.execution_id = #{executionId}</when>
+            <otherwise>and t.execution_id is null</otherwise>
+        </choose>
+        <if test="nodeCodes != null and nodeCodes.size() > 0">
+            and t.node_code in
+            <foreach item="nodeCode" collection="nodeCodes" open="(" separator="," close=")">
+                #{nodeCode}
+            </foreach>
+        </if>
+        <if test="entity.delFlag != null  and entity.delFlag != ''">and t.del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null  and entity.tenantId != ''">and t.tenant_id = #{entity.tenantId}</if>
+        <if test="@org.dromara.warm.flow.orm.dao.InstanceRowLock@isCurrentRead()">FOR UPDATE</if>
+    </select>
+
     <insert id="insert" parameterType="org.dromara.warm.flow.orm.entity.FlowTask">
         insert into flow_task
         <trim prefix="(" suffix=")" suffixOverrides=",">
@@ -234,6 +259,7 @@
             <if test="tenantId != null and tenantId != ''">tenant_id,</if>
             <if test="createBy != null and createBy != ''">create_by,</if>
             <if test="updateBy != null and updateBy != ''">update_by,</if>
+            <if test="executionId != null">execution_id,</if>
         </trim>
         <trim prefix="values (" suffix=")" suffixOverrides=",">
             <if test="id != null">#{id},</if>
@@ -251,6 +277,7 @@
             <if test="tenantId != null and tenantId != ''">#{tenantId},</if>
             <if test="createBy != null and createBy != ''">#{createBy},</if>
             <if test="updateBy != null and updateBy != ''">#{updateBy}</if>
+            <if test="executionId != null">#{executionId}</if>
         </trim>
     </insert>
 
@@ -269,6 +296,7 @@
             <if test="updateTime != null">update_time = #{updateTime},</if>
             <if test="createBy != null and createBy != ''">create_by = #{createBy},</if>
             <if test="updateBy != null and updateBy != ''">update_by = #{updateBy},</if>
+            <if test="executionId != null">execution_id = #{executionId},</if>
         </trim>
         where id = #{id}
         <if test="delFlag != null  and delFlag != ''">and del_flag = #{delFlag}</if>

@@ -202,7 +202,8 @@ public class NodeServiceImpl extends WarmServiceImpl<FlowNodeDao<Node>, Node> im
      */
     @Override
     public Node getStartNode(Long definitionId) {
-        return getOne(FlowEngine.newNode().setDefinitionId(definitionId).setNodeType(NodeType.START.getKey()));
+        return list(FlowEngine.newNode().setDefinitionId(definitionId).setNodeType(NodeType.START.getKey()))
+            .stream().filter(node -> StringUtils.isEmpty(node.getScopeNodeCode())).findFirst().orElse(null);
     }
 
     /**
@@ -227,7 +228,8 @@ public class NodeServiceImpl extends WarmServiceImpl<FlowNodeDao<Node>, Node> im
     @Override
     public List<Node> getFirstBetweenNode(Long definitionId, Map<String, Object> variable) {
         FlowCombine flowCombine = FlowEngine.defService().getFlowCombineNoDef(definitionId);
-        Node startNode = StreamUtils.filterOne(flowCombine.getAllNodes(), t -> NodeType.isStart(t.getNodeType()));
+        Node startNode = StreamUtils.filterOne(flowCombine.getAllNodes()
+            , t -> NodeType.isStart(t.getNodeType()) && StringUtils.isEmpty(t.getScopeNodeCode()));
         return getNextNodeList(startNode, null, SkipType.PASS.getKey(),
             variable, null, flowCombine);
     }
@@ -240,7 +242,8 @@ public class NodeServiceImpl extends WarmServiceImpl<FlowNodeDao<Node>, Node> im
      */
     @Override
     public Node getEndNode(Long definitionId) {
-        return getOne(FlowEngine.newNode().setDefinitionId(definitionId).setNodeType(NodeType.END.getKey()));
+        return list(FlowEngine.newNode().setDefinitionId(definitionId).setNodeType(NodeType.END.getKey()))
+            .stream().filter(node -> StringUtils.isEmpty(node.getScopeNodeCode())).findFirst().orElse(null);
     }
 
     /**

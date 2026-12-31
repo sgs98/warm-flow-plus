@@ -60,7 +60,7 @@ class WorkflowFacadeCharacteristicTest {
                 return TestFlows.HANDLER;
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
     }
 
     @AfterEach
@@ -346,7 +346,7 @@ class WorkflowFacadeCharacteristicTest {
                 return TestFlows.HANDLER;
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
         StartCommand cmd = new StartCommand();
         cmd.setBusinessId("biz-wf9");
         cmd.setFlowCode("wfc9");

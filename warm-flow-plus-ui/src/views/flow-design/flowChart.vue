@@ -44,7 +44,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, watch, computed, render, h, nextTick } from "vue";
-import LogicFlow from "@logicflow/core";
+import LogicFlow, { OverlapMode } from "@logicflow/core";
 import { Snapshot } from "@logicflow/extension";
 import "@logicflow/core/lib/style/index.css";
 import StartC from "@/components/design/classics/js/start";
@@ -62,16 +62,17 @@ import SerialM from "@/components/design/mimic/js/serial";
 import ParallelM from "@/components/design/mimic/js/parallel";
 import InclusiveM from "@/components/design/mimic/js/inclusive";
 import EndM from "@/components/design/mimic/js/end";
+import { renderMimicGraph } from "@/components/design/mimic/js/mimic.js";
 import SkipM from "@/components/design/mimic/js/skip";
 import useAppStore from "@/store/app";
 import {isClassics, json2LogicFlowJson} from "@/components/design/common/js/tool";
+import { applyLayoutSizesToNodes } from "@/components/design/classics/js/embeddedSubProcess.js";
 import { queryFlowChart } from "@/api/flow/definition";
 import { useDark } from '@/composables/useDark';
 import { setupAuthListener, cleanupAuthListener } from '@/utils/runtimeAuth';
 
 const appStore = useAppStore();
 const appParams = computed(() => useAppStore().appParams);
-const instanceId = ref(null);
 const defJson = ref({});
 const containerRef = ref(null);
 const tooltipPosition = ref({ x: 0, y: 0 });
@@ -286,102 +287,147 @@ function scheduleMobileResize() {
   setTimeout(doFit, 1000);
 }
 
+function parseNodeConfigObject(node) {
+  const raw = node?.properties?.nodeConfig ?? node?.nodeConfig;
+  if (!raw) return {};
+  try {
+    const parsed = typeof raw === 'object' ? raw : JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function annotateEmbeddedCounts(nodes) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const scopeOf = node => node?.properties?.scopeNodeCode || '';
+  const memberCodesOf = containerId => {
+    const collected = new Set();
+    const queue = [containerId];
+    const seenScopes = new Set();
+    while (queue.length > 0) {
+      const scope = queue.shift();
+      if (seenScopes.has(scope)) continue;
+      seenScopes.add(scope);
+      nodes.forEach(node => {
+        if (scopeOf(node) === scope && node.id !== containerId && !collected.has(node.id)) {
+          collected.add(node.id);
+          queue.push(node.id);
+        }
+      });
+    }
+    return collected;
+  };
+  nodes.forEach(node => {
+    const cfg = parseNodeConfigObject(node);
+    if (!(cfg.embeddedSubProcess && typeof cfg.embeddedSubProcess === 'object')) return;
+    const members = memberCodesOf(node.id);
+    const nested = [...members].some(code => {
+      const memberCfg = parseNodeConfigObject(byId.get(code));
+      return !!(memberCfg.embeddedSubProcess && typeof memberCfg.embeddedSubProcess === 'object');
+    });
+    node.properties = {
+      ...(node.properties || {}),
+      _embeddedCount: members.size,
+      _embeddedNested: nested
+    };
+  });
+}
+
+function renderChartGraph() {
+  const graph = json2LogicFlowJson(JSON.parse(JSON.stringify(defJson.value)));
+  if (isClassics(defJson.value?.modelValue)) {
+    applyLayoutSizesToNodes(graph.nodes, defJson.value.defConfig);
+    lf.value.render(graph);
+  } else if (graph.nodes.some(node => parseNodeConfigObject(node).embeddedSubProcess)) {
+    annotateEmbeddedCounts(graph.nodes);
+    // 运行图始终展开全部子流程，不继承设计器的折叠状态。
+    renderMimicGraph(lf.value, graph, new Set(), true);
+  } else {
+    lf.value.render(graph);
+  }
+  if (isDark.value && lf.value) {
+    applyDarkTheme(lf.value, true);
+  }
+  nextTick(() => { fitViewIfMobile(); });
+}
+
+function createLogicFlowInstance() {
+  document.body.style.overflow = 'hidden';
+  use();
+  lf.value = new LogicFlow({
+    container: containerRef.value,
+    plugins: [Snapshot],
+    overlapMode: isClassics(defJson.value.modelValue) ? OverlapMode.DEFAULT : OverlapMode.STATIC,
+    textEdit: false,
+    snapToGrid: isClassics(defJson.value.modelValue),
+    hideAnchors: true,
+    adjustNodePosition: false,
+    hoverOutline: false,
+    nodeSelectedOutline: false,
+    edgeSelectedOutline: false,
+    grid: {
+      size: 24,
+      visible: 'true' === appParams.value.showGrid,
+      type: 'dot',
+      config: {
+        color: themeColors.value.gridColor,
+        thickness: 1,
+      },
+      background: {
+        backgroundColor: themeColors.value.bgPage,
+      },
+    },
+    keyboard: {},
+  });
+  register();
+  initEvent();
+  lf.value.setTheme({
+    snapline: {
+      stroke: themeColors.value.snaplineStroke,
+      strokeWidth: 2,
+    },
+    nodeText: {
+      color: themeColors.value.nodeTextColor,
+      fill: themeColors.value.nodeTextFill,
+      fontSize: 13,
+      fontWeight: 500,
+    },
+    edgeText: {
+      fontSize: 13,
+      strokeWidth: 1,
+      background: {
+        fill: themeColors.value.edgeTextBg,
+      },
+    },
+  });
+  initTouchEventBridge();
+}
+
+async function loadChart(id) {
+  const res = await queryFlowChart(id);
+  defJson.value = res?.data || {};
+  const colors = (res?.data?.chartStatusColor && res.data.chartStatusColor.length === 3)
+    ? res.data.chartStatusColor : ['56,161,105', '245,158,11', '107,114,128'];
+  [statusColors.value.done, statusColors.value.todo, statusColors.value.notDone] = colors;
+  createLogicFlowInstance();
+  renderChartGraph();
+  scheduleMobileResize();
+}
+
 onMounted(async () => {
-
-
-
   if (!appParams.value) await appStore.fetchConfig();
-  instanceId.value = appParams.value.id;
+  const instanceId = appParams.value?.id;
 
   // 从 URL 参数初始化暗黑模式（统一使用 composable）
   initFromUrl();
-
-  // 注册 postMessage 主题切换监听
   setupMessageListener();
-  // 注册 postMessage 凭证桥接（与设计器页一致，只读接口同样可能被宿主鉴权拦截）
   setupAuthListener();
 
-  if (instanceId.value) {
-    queryFlowChart(instanceId.value)
-        .then((res) => {
-          defJson.value = res.data;
-          if (defJson.value) {
-            [
-              statusColors.value.done,
-              statusColors.value.todo,
-              statusColors.value.notDone,
-            ]  = (res.data.chartStatusColor &&
-                res.data.chartStatusColor.length === 3) ? res.data.chartStatusColor :
-                ["56,161,105", "245,158,11", "107,114,128"]; // 提供默认值
-
-            const data = json2LogicFlowJson(defJson.value);
-            document.body.style.overflow = 'hidden';
-            use();
-            lf.value = new LogicFlow({
-              container: containerRef.value,
-              plugins: [Snapshot],
-              textEdit: false,
-              snapToGrid: true,   // 是否开启网格吸附，开启后拖动节点会有以网格大小为步长移动
-              // 实例进度图只读：不允许拖节点、改边、删元素，画布缩放/平移仍可用
-              hideAnchors: true,
-              adjustNodePosition: false,
-              hoverOutline: false,
-              nodeSelectedOutline: false,
-              edgeSelectedOutline: false,
-              grid: {
-                size: 24,
-                visible: 'true' === appParams.value.showGrid,
-                type: 'dot',
-                config: {
-                  color: themeColors.value.gridColor,
-                  thickness: 1,
-                },
-                background: {
-                  backgroundColor: themeColors.value.bgPage,
-                },
-              },
-              keyboard: {},
-            });
-            register();
-            initEvent();
-            lf.value.setTheme({
-              snapline: {
-                stroke: themeColors.value.snaplineStroke,
-                strokeWidth: 2,
-              },
-              nodeText: {
-                color: themeColors.value.nodeTextColor,
-                fill: themeColors.value.nodeTextFill,
-                fontSize: 13,
-                fontWeight: 500,
-              },
-              edgeText: {
-                fontSize: 13,
-                strokeWidth: 1,
-                background: {
-                  fill: themeColors.value.edgeTextBg,
-                },
-              },
-            });
-            // 画布触摸事件桥接：LogicFlow v2 不支持原生 touch 事件，
-            // 将触摸事件转换为鼠标事件以支持手机/平板端拖动画布
-            initTouchEventBridge();
-            lf.value.render(data);
-            // 初始化完成后，如果当前是暗黑模式，显式应用一次主题
-            if (isDark.value && lf.value) {
-              applyDarkTheme(lf.value, true);
-            }
-
-
-            // 移动端/平板端：自适应显示全部节点；PC 端保持默认行为不干预
-            nextTick(() => { fitViewIfMobile(); });
-            // 真机修复：延迟触发 resize 确保 SVG 画布正确渲染尺寸（仅移动端/平板端生效）
-            scheduleMobileResize();
-          }
-        })
-        .catch(() => {
-          lf.value.render({});
-        });
+  if (instanceId) {
+    loadChart(instanceId).catch(() => {
+      lf.value?.render?.({});
+    });
   }
 });
 
@@ -864,4 +910,5 @@ html.dark .log-text {
 .chart-toolbar-mobile-status {
   display: none;
 }
+
 </style>

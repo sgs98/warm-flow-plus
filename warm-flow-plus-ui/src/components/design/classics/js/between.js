@@ -1,4 +1,5 @@
 import {RectNode, RectNodeModel, h} from "@logicflow/core";
+import {DynamicGroupNodeModel} from '@logicflow/extension';
 import {setCommonStyle, applyClassicDesignColor} from "@/components/design/common/js/tool.js";
 import {handlerFeedback} from "@/api/flow/definition.js";
 
@@ -19,15 +20,117 @@ const EVENT_COLOR_RGB = '217,70,239';
 // 闪电图标路径（Material bolt，viewBox 0 0 24 24），事件节点标识
 const BOLT_PATH = 'M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66.19-.34.05-.08.07-.12C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15C12.96 17.55 11 21 11 21z';
 
-class BetweenModel extends RectNodeModel {
+// 内置子流程容器：从 nodeConfig 解析 embeddedSubProcess 配置
+function readEmbeddedConfig(nodeConfig) {
+  try {
+    const parsed = typeof nodeConfig === 'object' ? nodeConfig : JSON.parse(nodeConfig || '{}');
+    return parsed && parsed.embeddedSubProcess && typeof parsed.embeddedSubProcess === 'object'
+      ? parsed.embeddedSubProcess : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+class BetweenModel extends DynamicGroupNodeModel {
 
   initNodeData(data) {
     super.initNodeData(data);
-    this.width = 100;
-    this.height = 80;
-    this.radius = 8;
+    this.isGroup = this.hasEmbeddedSubProcess();
+    if (!this.isGroup) this.zIndex = 1;
+    this.collapsedWidth = 160;
+    this.collapsedHeight = 88;
     this.fetchHandlerName();
   }
+
+  // 同一个 between 契约承载审批、事件和内置容器，仅容器激活 DynamicGroup 行为。
+  setAttributes() {
+    if (!this.properties) return;
+    const wasGroup = this.isGroup;
+    this.isGroup = this.hasEmbeddedSubProcess();
+    if (this.isGroup) {
+      if (!wasGroup) this.zIndex = -10000;
+      this.radius = 12;
+      this.resizable = true;
+      this.minWidth = 360;
+      this.minHeight = 220;
+      if (!this._togglingCollapse) {
+        this.width = this.isCollapsed ? 160 : Math.max(Number(this.properties.width) || 360, 360);
+        this.height = this.isCollapsed ? 88 : Math.max(Number(this.properties.height) || 220, 220);
+      }
+    } else {
+      this.zIndex = 1;
+      this.width = 100;
+      this.height = 80;
+      this.radius = 8;
+      this.resizable = false;
+      this.isCollapsed = false;
+    }
+    this.setTextPosition();
+  }
+
+  // 原生分组折叠会把中心移到左上角；业务坐标保持中心不变，避免模式切换和保存后漂移。
+  collapse() {
+    const { x, y } = this;
+    super.collapse();
+    this.x = x;
+    this.y = y;
+    this.setTextPosition();
+  }
+
+  expand() {
+    const { x, y } = this;
+    super.expand();
+    this.x = x;
+    this.y = y;
+    this.setTextPosition();
+  }
+
+  toggleCollapse(collapsed) {
+    if (!this.isGroup || this.isCollapsed === !!collapsed) return;
+    this._togglingCollapse = true;
+    try {
+      super.toggleCollapse(collapsed);
+    } finally {
+      this._togglingCollapse = false;
+    }
+  }
+
+  setTextPosition() {
+    if (!this.text) return;
+    this.text.x = this.x;
+    this.text.y = this.isGroup && !this.isCollapsed ? this.y - this.height / 2 + 24 : this.y;
+  }
+
+  isAllowAppendIn(node) {
+    return (node.properties?.scopeNodeCode || '') === this.id;
+  }
+
+  createVirtualEdge(config, realEdgeId) {
+    this.graphModel._wfCreatingVirtualEdge = true;
+    try {
+      return super.createVirtualEdge(config, realEdgeId);
+    } finally {
+      this.graphModel._wfCreatingVirtualEdge = false;
+    }
+  }
+
+  getData() {
+    // 普通节点不要生成插件 children 字段。
+    return this.isGroup ? super.getData() : RectNodeModel.prototype.getData.call(this);
+  }
+
+  getHistoryData() {
+    return this.getData();
+  }
+
+  getTextStyle() {
+    return RectNodeModel.prototype.getTextStyle.call(this);
+  }
+
+  hasEmbeddedSubProcess() {
+    return !!readEmbeddedConfig(this.properties?.nodeConfig);
+  }
+
 
   // 运行态判定：流程图带运行态颜色配置，或节点已带运行状态字段
   isRuntime() {
@@ -45,6 +148,7 @@ class BetweenModel extends RectNodeModel {
   // 结果写入 properties 触发视图重绘，卡片副标题展示。
   // 运行态未完成节点不请求、不展示，避免暴露未办理节点的办理人。
   fetchHandlerName() {
+    if (this.hasEmbeddedSubProcess()) return;
     if (this.properties.cooperateType === 'group') {
       this.setProperties({_handlerName: groupSignSummary(this.properties.nodeConfig)});
       return;
@@ -63,17 +167,28 @@ class BetweenModel extends RectNodeModel {
   getNodeStyle() {
     const style = setCommonStyle(super.getNodeStyle(), this.properties, "node");
     // 设计态语义色：事件节点用品红，中间 / 审批节点用品牌蓝
-    const designRgb = this.properties.eventType ? EVENT_COLOR_RGB : '64,158,255';
+    // 内置子流程容器：靛蓝语义色；事件节点品红；普通审批节点品牌蓝
+    const designRgb = this.hasEmbeddedSubProcess()
+        ? '99,102,241'
+        : (this.properties.eventType ? EVENT_COLOR_RGB : '64,158,255');
     return applyClassicDesignColor(style, this.properties, designRgb);
   }
 }
 
 class BetweenView extends RectNode {
 
+  getResizeControl() {
+    return this.props.model.isCollapsed ? null : super.getResizeControl();
+  }
+
   /** 现代化审批/任务图标：柔和色块章 + 语义色符号（事件节点改用闪电标识） */
   getIconShape() {
     const {model} = this.props;
     const {x, y} = model;
+    if (model.hasEmbeddedSubProcess()) {
+      // 折叠汇总卡宽度有限：不绘制图标，保留标题 / 副标题 / 展开按钮
+      return h('g', {}, []);
+    }
     const style = model.getNodeStyle();
     const sc = style._statusColorRGB || '166,178,189';
     const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
@@ -146,24 +261,79 @@ class BetweenView extends RectNode {
   /** 底部办理人副标题（运行态未完成节点不展示） */
   getSubtitleShape() {
     const {model} = this.props;
-    const {x, y, height} = model;
+    const {x, y, width, height} = model;
     const style = model.getNodeStyle();
     const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-    const name = model.properties._handlerName;
+    // 容器摘要只用于展示，不能覆盖切回普通审批时的办理人。
+    const count = Number(model.properties._memberCount);
+    const name = model.isGroup
+        ? (count > 0 ? `内置子流程 · ${count} 个节点` : '内置子流程')
+        : model.properties._handlerName;
     if (!name || !model.shouldShowHandler()) {
       return null;
     }
+    const collapsed = !!model.isCollapsed;
+    // 普通审批卡宽 100、副标题 10px：按卡宽限制字符数，避免多办理人时文字溢出卡片
+    const limit = model.isGroup ? (collapsed ? 14 : 28) : Math.max(4, Math.floor(((width || 100) - 16) / 10));
     return h('text', {
       x,
-      y: y + (height || 80) / 2 - 13,
-      fontSize: 10,
+      y: model.isGroup && !collapsed ? y - height / 2 + 46 : y + (height || 80) / 2 - 12,
+      fontSize: collapsed ? 10 : 10,
       fill: isDark ? '#a3a6ad' : '#86909c',
       style: {
         userSelect: 'none',
         textAnchor: 'middle',
         dominantBaseline: 'middle',
       },
-    }, name.length > 12 ? name.slice(0, 12) + '…' : name);
+    }, name.length > limit ? name.slice(0, limit) + '…' : name);
+  }
+
+  /** 内置子流程折叠 / 展开按钮（SVG 顶部右侧） */
+  getCollapseToggleShape() {
+    const { model } = this.props;
+    if (!model.hasEmbeddedSubProcess || !model.hasEmbeddedSubProcess()) {
+      return null;
+    }
+    // 运行态进度图为只读视图，不渲染折叠 / 展开按钮
+    if (typeof window === 'undefined' || !window.__WF_FLOW_DESIGN_MODE__) {
+      return null;
+    }
+    const style = model.getNodeStyle();
+    const sc = style._statusColorRGB || '99,102,241';
+    const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+    const collapsed = !!model.isCollapsed;
+    const { x, y, width, height } = model;
+    const cx = x + width / 2 - 18;
+    const cy = y - height / 2 + 18;
+    const toggle = (ev) => {
+      if (ev?.stopPropagation) ev.stopPropagation();
+      if (ev?.preventDefault) ev.preventDefault();
+      model.graphModel?.eventCenter?.emit('embedded:toggle-collapse', { id: model.id });
+    };
+    const plus = collapsed
+        ? `M${cx - 4} ${cy} H${cx + 4} M${cx} ${cy - 4} V${cy + 4}`
+        : `M${cx - 4} ${cy} H${cx + 4}`;
+    return h('g', {
+      className: 'wf-embedded-toggle',
+      style: { cursor: 'pointer' },
+      onClick: toggle,
+      onMouseDown: (ev) => { if (ev?.stopPropagation) ev.stopPropagation(); },
+    }, [
+      h('title', {}, collapsed ? '展开内置子流程' : '折叠内置子流程'),
+      h('circle', {
+        cx, cy, r: 10,
+        fill: isDark ? `rgba(${sc}, 0.28)` : `rgba(${sc}, 0.14)`,
+        stroke: `rgba(${sc}, 0.55)`,
+        strokeWidth: 1,
+      }),
+      h('path', {
+        d: plus,
+        fill: 'none',
+        stroke: `rgb(${sc})`,
+        strokeWidth: 1.7,
+        strokeLinecap: 'round',
+      }),
+    ]);
   }
 
   // 自定义节点外观
@@ -225,8 +395,10 @@ class BetweenView extends RectNode {
 
       // 图标
       this.getIconShape(),
-      // 办理人副标题
+      // 办理人 / 子流程副标题
       this.getSubtitleShape(),
+      // 内置子流程折叠 / 展开按钮
+      this.getCollapseToggleShape(),
     ]);
   }
 }

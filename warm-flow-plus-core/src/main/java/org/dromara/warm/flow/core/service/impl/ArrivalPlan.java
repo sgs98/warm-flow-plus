@@ -43,8 +43,8 @@ final class ArrivalPlan {
         publisherChecks.add(node);
     }
 
-    boolean addCatchNode(Long instanceId, String nodeCode) {
-        return catchNodes.add(instanceId + ":" + nodeCode);
+    boolean addCatchNode(Long instanceId, Long executionId, String nodeCode) {
+        return catchNodes.add(instanceId + ":" + executionId + ":" + nodeCode);
     }
 
     void deferCommit(Runnable action) {

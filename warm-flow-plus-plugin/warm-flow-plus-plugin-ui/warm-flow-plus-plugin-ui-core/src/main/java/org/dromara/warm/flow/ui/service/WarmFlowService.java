@@ -17,7 +17,6 @@ package org.dromara.warm.flow.ui.service;
 
 import lombok.extern.slf4j.Slf4j;
 import org.dromara.warm.flow.core.FlowEngine;
-import org.dromara.warm.flow.core.config.WarmFlow;
 import org.dromara.warm.flow.core.constant.FlowCons;
 import org.dromara.warm.flow.core.dto.ApiResult;
 import org.dromara.warm.flow.core.dto.DefJson;
@@ -113,6 +112,17 @@ public class WarmFlowService {
      * @return ApiResult<DefJson>
      */
     public static ApiResult<DefJson> queryFlowChart(Long id) {
+        return queryFlowChart(id, null);
+    }
+
+    /**
+     * 获取流程图，可按执行作用域查看内置子流程某轮 invocation 的运行着色。
+     *
+     * @param id          流程实例id/流程定义id
+     * @param executionId 可选执行作用域id
+     * @return ApiResult<DefJson>
+     */
+    public static ApiResult<DefJson> queryFlowChart(Long id, Long executionId) {
         try {
             DefJson defJson;
             Instance instance = FlowEngine.insService().getById(id);
@@ -120,9 +130,11 @@ public class WarmFlowService {
                 String exportJson = FlowEngine.defService().exportJson(id);
                 defJson = FlowEngine.jsonConvert.strToBean(exportJson, DefJson.class);
             }else {
-                String defJsonStr = instance.getDefJson();
+                String defJsonStr = executionId == null ? instance.getDefJson()
+                    : FlowEngine.chartService().chartMetadataByExecution(id, executionId);
                 defJson = FlowEngine.jsonConvert.strToBean(defJsonStr, DefJson.class);
                 defJson.setInstance(instance);
+                defJson.setExecutions(FlowEngine.chartService().executions(id));
             }
 
             // 获取流程图三原色

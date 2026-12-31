@@ -79,3 +79,37 @@ test('applying no validation error leaves existing styles unchanged', () => {
   assert.equal(applyCheckError(style, {}), style)
   assert.deepEqual(style, { shadow: { dx: 1 }, stroke: 'original' })
 })
+
+import { logicFlowJsonToWarmFlow, stripDesignerDefConfig } from './tool.js'
+
+test('logicFlowJsonToWarmFlow tolerates edges without pointsList and skips invalid text coordinates', () => {
+  const graph = {
+    flowCode: 'demo', flowName: 'Demo', modelValue: 'MIMIC', defConfig: '{"autoPass":true}',
+    nodes: [
+      { id: 'a', type: 'start', x: 100, y: 100, text: { value: '开始' }, properties: { nodeRatio: '0' } },
+      { id: 'b', type: 'between', x: 100, y: 240, text: { value: '审批' }, properties: { nodeRatio: '0', cooperateType: 'parallel' } },
+      { id: 'c', type: 'end', x: 100, y: 380, text: { value: '结束' }, properties: { nodeRatio: '0' } }
+    ],
+    edges: [
+      { id: 'e1', sourceNodeId: 'a', targetNodeId: 'b', type: 'skip', text: {}, properties: { skipType: 'PASS' } },
+      { id: 'e2', sourceNodeId: 'b', targetNodeId: 'c', type: 'skip', text: {}, properties: { skipType: 'PASS' } }
+    ]
+  }
+  const def = JSON.parse(logicFlowJsonToWarmFlow(graph))
+  const skips = def.nodeList.flatMap(node => node.skipList)
+  assert.equal(skips.length, 2)
+  assert.equal(skips[0].coordinate, '100,100;100,240')
+  assert.equal(skips[1].coordinate, '100,240;100,380')
+  assert.equal(JSON.parse(def.defConfig).autoPass, true)
+})
+
+test('stripDesignerDefConfig removes design-only layout keys for simulation', () => {
+  assert.equal(
+    stripDesignerDefConfig('{"autoPass":false,"subProcessLayouts":{"c":{"collapsed":true}},"designerGroups":[{"id":"g"}]}'),
+    '{"autoPass":false}'
+  )
+  assert.equal(stripDesignerDefConfig('{"subProcessLayouts":{"c":{}}}'), '{}')
+  assert.equal(stripDesignerDefConfig('{"autoPass":false,"customKey":1}'), '{"autoPass":false,"customKey":1}')
+  assert.equal(stripDesignerDefConfig(''), '')
+  assert.equal(stripDesignerDefConfig(undefined), undefined)
+})

@@ -1,12 +1,17 @@
 <template>
   <div
       class="mimic-node"
-      :class="{ 'is-runtime': isRuntime, 'is-selected': selected }"
+      :class="{ 'is-runtime': isRuntime, 'is-selected': selected, 'is-expanded': isEmbeddedSubProcess && !collapsed }"
       :style="nodeStyle"
       ref="baseNodeDiv"
       @click="editNode">
-    <div class="mimic-icon" aria-hidden="true">
-      <svg v-if="props.type === 'service'" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+    <div class="mimic-icon" :class="{ 'is-subprocess': isSubProcessNode }" aria-hidden="true">
+      <svg v-if="isEmbeddedSubProcess" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.5" y="5" width="17" height="14" rx="2.5"/>
+        <rect x="7" y="8.5" width="10" height="7" rx="1.5" stroke-dasharray="2 2"/>
+        <path d="M12 10.5v3M10.5 12h3"/>
+      </svg>
+      <svg v-else-if="props.type === 'service'" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
         <path :d="GEAR_PATH"/>
       </svg>
       <svg v-else-if="isEvent" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -19,7 +24,7 @@
     </div>
     <div class="mimic-meta">
       <div class="mimic-title" v-click-outside="handleLeave">
-        <span v-show="showSpan" class="mimic-title-text" @click.stop="editNodeName">{{ nodeName }}</span>
+        <span v-show="showSpan" class="mimic-title-text" @click="onTitleClick">{{ nodeName }}</span>
         <input
             v-show="editingNodeName"
             ref="nodeNameInput"
@@ -29,7 +34,10 @@
             @keyup.enter="saveNodeName"
             @blur="saveNodeName"/>
       </div>
-      <div v-if="isEvent" class="mimic-who" :title="eventSummary">
+      <div v-if="isEmbeddedSubProcess" class="mimic-who" :title="embeddedSummary">
+        <span class="mimic-handler">{{ embeddedSummary }}</span>
+      </div>
+      <div v-else-if="isEvent" class="mimic-who" :title="eventSummary">
         <span class="mimic-handler">{{ eventSummary }}</span>
         <span class="mimic-badge">{{ eventLabel }}</span>
       </div>
@@ -43,9 +51,12 @@
         <span class="mimic-badge">{{ serviceTypeLabel }}</span>
       </div>
     </div>
-    <span class="mimic-go" aria-hidden="true">›</span>
+    <button v-if="isEmbeddedSubProcess && !isRuntime" class="mimic-toggle" type="button"
+            :aria-expanded="!collapsed" :title="collapsed ? '展开内置子流程' : '折叠内置子流程'"
+            @mousedown.stop @click.stop="emit('toggleCollapse')">{{ collapsed ? '+' : '−' }}</button>
+    <span v-else-if="!isEmbeddedSubProcess && !isRuntime && !readOnly" class="mimic-go" aria-hidden="true">›</span>
     <span
-        v-show="(props.type === 'between' || props.type === 'service') && !isRuntime"
+        v-if="!readOnly && (props.type === 'between' || props.type === 'service') && !isRuntime"
         class="mimic-del"
         @click.stop="deleteNode">×</span>
   </div>
@@ -152,6 +163,21 @@ const props = defineProps({
       return ''
     }
   },
+  // 内置子流程容器成员数量（由设计器按完整图统计写入 properties）
+  readOnly: Boolean,
+  collapsed: Boolean,
+  embeddedCount: {
+    type: Number,
+    default () {
+      return 0
+    }
+  },
+  embeddedNested: {
+    type: Boolean,
+    default () {
+      return false
+    }
+  },
 });
 
 const showSpan = ref(true);
@@ -160,7 +186,7 @@ const nodeName = ref('发起人');
 const handler = ref('所有人');
 const nodeNameInput = ref(null);
 const editingNodeName = ref(false);
-const emit = defineEmits(['updateNodeName', 'deleteNode', 'editNode']);
+const emit = defineEmits(['updateNodeName', 'deleteNode', 'editNode', 'toggleCollapse']);
 
 // 运行态优先以节点状态判断；状态字段缺失时，流程图的三原色配置仍可识别运行态。
 // 运行态只展示已完成节点（status=2）的办理人，未完成节点不泄露办理人信息。
@@ -231,6 +257,26 @@ const EVENT_TYPE_LABELS = {
 };
 const TIMER_TYPE_LABELS = { AFTER: '延迟时长', FIXED: '固定间隔', POINT_IN_TIME: '指定时间点' };
 const TIMER_EVENT_TYPES = ['TIMER_START', 'TIMER_CATCH', 'TIMER_BOUNDARY'];
+
+// 子流程节点解析：nodeConfig 为 JSON 字符串，仅内置 embeddedSubProcess
+const nodeConfigParsed = computed(() => {
+  try {
+    const parsed = JSON.parse(props.nodeConfig || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+});
+const embeddedSubProcessConfig = computed(() => nodeConfigParsed.value.embeddedSubProcess
+  && typeof nodeConfigParsed.value.embeddedSubProcess === 'object'
+  ? nodeConfigParsed.value.embeddedSubProcess : null);
+const isEmbeddedSubProcess = computed(() => !!embeddedSubProcessConfig.value);
+const isSubProcessNode = computed(() => isEmbeddedSubProcess.value);
+
+const embeddedSummary = computed(() => {
+  const count = Number(props.embeddedCount) || 0;
+  return `内置子流程 · ${count} 个节点${props.embeddedNested ? ' · 含嵌套' : ''}`;
+});
 
 const isEvent = computed(() => !!props.eventType);
 const eventLabel = computed(() => EVENT_TYPE_LABELS[props.eventType] || '事件');
@@ -323,7 +369,7 @@ watch(
 );
 
 const editNodeName = () => {
-  if (isRuntime.value) {
+  if (props.readOnly || isRuntime.value) {
     return
   }
   editingNodeName.value = true;
@@ -336,8 +382,17 @@ const editNodeName = () => {
   });
 };
 
+// 运行态/只读时标题点击继续冒泡给 LogicFlow，保留节点提示信息交互。
+const onTitleClick = (event) => {
+  if (props.readOnly || isRuntime.value) {
+    return
+  }
+  event.stopPropagation();
+  editNodeName();
+};
+
 const saveNodeName = () => {
-  if (isRuntime.value) {
+  if (props.readOnly || isRuntime.value) {
     return
   }
   editingNodeName.value = false;
@@ -377,6 +432,36 @@ function handleLeave() {
   transition: border-color .18s ease, box-shadow .18s ease;
 }
 
+.mimic-node.is-expanded {
+  height: 100%;
+  align-items: flex-start;
+  padding: 18px 28px 0 16px;
+  border-color: rgba(99, 102, 241, .4);
+}
+.mimic-node.is-expanded::before {
+  content: '';
+  position: absolute;
+  inset: 70px 10px 10px;
+  border-radius: var(--wf-radius-lg, 12px);
+  border: 1px dashed rgba(99, 102, 241, .3);
+  background: rgba(99, 102, 241, .04);
+  pointer-events: none;
+}
+.mimic-toggle {
+  margin: 6px 10px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  color: var(--wf-primary, #409eff);
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mimic-toggle:hover { background: rgba(64, 158, 255, .12); }
+
 .mimic-node:hover {
   border-color: rgba(64, 158, 255, 0.4);
   box-shadow: 0 10px 28px rgba(29, 33, 41, 0.08), 0 4px 12px rgba(64, 158, 255, 0.12);
@@ -386,6 +471,16 @@ function handleLeave() {
 .mimic-node.is-selected {
   border-color: var(--wf-primary, #409eff);
   box-shadow: 0 0 0 3px rgba(64, 158, 255, 0.15), 0 8px 24px rgba(29, 33, 41, 0.08);
+}
+
+.mimic-icon.is-subprocess {
+  background: linear-gradient(180deg, #818cf8, #6366f1);
+  box-shadow: 0 6px 12px rgba(99, 102, 241, 0.28);
+}
+
+.mimic-badge--subprocess {
+  background: rgba(99, 102, 241, 0.12);
+  color: #6366f1;
 }
 
 .mimic-icon {
@@ -529,6 +624,11 @@ function handleLeave() {
   color: var(--wf-text-primary, #e5eaf3);
 }
 
+:global(html.dark) .mimic-node.is-expanded::before {
+  background: rgba(99, 102, 241, .08);
+  border-color: rgba(99, 102, 241, .48);
+}
+
 :global(html.dark) .mimic-node:hover {
   border-color: rgba(64, 158, 255, 0.5);
 }
@@ -545,4 +645,14 @@ function handleLeave() {
 :global(html.dark) .mimic-badge {
   background: rgba(64, 158, 255, 0.16);
 }
+
+:global(html.dark) .mimic-icon.is-subprocess {
+  background: linear-gradient(180deg, #6366f1, #4f46e5);
+}
+
+:global(html.dark) .mimic-badge--subprocess {
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+}
+
 </style>

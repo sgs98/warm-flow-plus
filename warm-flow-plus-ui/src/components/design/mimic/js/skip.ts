@@ -245,6 +245,7 @@ class SkipView extends CurvedEdge {
   }
 
   private getPlusElements(midPoint: number[]) {
+    if (this.props.graphModel.editConfigModel.isSilentMode) return [];
     return this.getAddElements(midPoint, null);
   }
 

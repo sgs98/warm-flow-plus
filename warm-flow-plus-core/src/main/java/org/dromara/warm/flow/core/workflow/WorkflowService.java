@@ -1,11 +1,20 @@
 package org.dromara.warm.flow.core.workflow;
 
+import org.dromara.warm.flow.core.FlowEngine;
 import org.dromara.warm.flow.core.dto.EventWaitQuery;
+import org.dromara.warm.flow.core.entity.ExecutionScope;
+import org.dromara.warm.flow.core.entity.Instance;
+import org.dromara.warm.flow.core.utils.page.Page;
 import org.dromara.warm.flow.core.entity.EventWait;
 import org.dromara.warm.flow.core.utils.page.Page;
 import org.dromara.warm.flow.core.workflow.command.*;
 import org.dromara.warm.flow.core.workflow.result.EventView;
 import org.dromara.warm.flow.core.workflow.result.WorkflowResult;
+import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
+import org.dromara.warm.flow.core.workflow.result.ExecutionScopeView;
+
+import java.util.Collections;
+import java.util.Map;
 
 import java.util.List;
 
@@ -179,6 +188,53 @@ public interface WorkflowService {
      * @return 匹配记录数
      */
     long countEventWaits(EventWaitQuery query);
+
+
+    /**
+     * 查询流程实例下的执行作用域树（ROOT 与内置子流程作用域）。
+     *
+     * @param instanceId 流程实例主键
+     * @return 执行作用域列表
+     */
+    default List<ExecutionScope> listExecutions(Long instanceId) {
+        if (instanceId == null) {
+            return Collections.emptyList();
+        }
+        return FlowEngine.executionScopeService().listByInstanceId(instanceId);
+    }
+
+    /**
+     * 按实例主键 + 消息名称触发等待中的消息事件，可选择按 executionId 定向到具体子流程作用域。
+     *
+     * @param instanceId  流程实例主键
+     * @param eventName   消息名称
+     * @param payload     消息载荷
+     * @param executionId 可选执行作用域 ID
+     * @param context     触发上下文
+     * @return 触发后的流程实例
+     */
+    default Instance triggerMessage(Long instanceId, String eventName, Map<String, Object> payload,
+                                    Long executionId, WorkflowContext context) {
+        WorkflowContext actual = context == null ? new WorkflowContext() : context;
+        actual.setExecutionId(executionId);
+        return FlowEngine.insService().triggerMessage(instanceId, eventName, payload, actual);
+    }
+
+    /**
+     * 实例级抛出流程错误，可选择按 executionId 定向到具体子流程作用域。
+     *
+     * @param instanceId   流程实例主键
+     * @param errorCode    错误码
+     * @param errorMessage 错误描述
+     * @param executionId  可选执行作用域 ID
+     * @return 抛出成功返回 {@code true}
+     */
+    default boolean throwError(Long instanceId, String errorCode, String errorMessage, Long executionId) {
+        return FlowEngine.insService().throwError(instanceId, errorCode, errorMessage, executionId);
+    }
+
+
+    default List<ExecutionScopeView> listExecutionViews(Long instanceId) { return listExecutions(instanceId).stream().map(ExecutionScopeView::from).toList(); }
 
     /**
      * 按主键查询单条事件等待记录。

@@ -20,12 +20,17 @@ import org.dromara.warm.flow.core.dto.PathWayData;
 import org.dromara.warm.flow.core.entity.HisTask;
 import org.dromara.warm.flow.core.entity.Instance;
 import org.dromara.warm.flow.core.entity.Node;
+import org.dromara.warm.flow.core.entity.Task;
 import org.dromara.warm.flow.core.enums.FlowStatus;
 import org.dromara.warm.flow.core.enums.SkipType;
+import org.dromara.warm.flow.core.utils.CollUtil;
 import org.dromara.warm.flow.core.utils.ListenerUtil;
 import org.dromara.warm.flow.core.utils.StringUtils;
 
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -155,8 +160,11 @@ final class FlowTerminateChain {
      * @return 空表示执行完成后由流水线返回当前实例
      */
     private Optional<Instance> finalizeAndFinish(FlowExecution execution) {
-        // 处理未完成的任务，当流程完成，还存在待办任务未完成，转历史任务，状态完成。
+        // 先归档未办待办（含内置子流程 owner/内部任务），再取消执行作用域，
+        // 避免作用域清理先删任务导致历史任务丢失「失效」留痕。
+        Map<Long, Task> ownerTasks = captureOwnerTasks(execution.instance.getId());
         taskService.handUndoneTask(execution.instance);
+        cancelExecutionScopes(execution, ownerTasks);
         // 清理实例下所有等待事件（终止后旧等待记录不再推进流程）
         FlowEngine.eventWaitService().cancelByInstanceIds(
             java.util.Collections.singletonList(execution.instance.getId()));
@@ -165,5 +173,46 @@ final class FlowTerminateChain {
         // 最后判断是否存在节点监听器，存在执行节点监听器
         ListenerUtil.executeFinish(execution.contextListener(execution.task, execution.nowNode));
         return Optional.empty();
+    }
+
+    private Map<Long, Task> captureOwnerTasks(Long instanceId) {
+        Map<Long, Task> ownerTasks = new HashMap<>();
+        if (FlowEngine.executionScopeService() == null) {
+            return ownerTasks;
+        }
+        for (org.dromara.warm.flow.core.entity.ExecutionScope scope
+            : FlowEngine.executionScopeService().listByInstanceId(instanceId)) {
+            if (scope.getOwnerTaskId() != null
+                && org.dromara.warm.flow.core.constant.FlowCons.EXECUTION_TYPE_EMBEDDED
+                    .equals(scope.getExecutionType())) {
+                Task owner = FlowEngine.taskService().getById(scope.getOwnerTaskId());
+                if (owner != null) {
+                    ownerTasks.put(scope.getId(), owner);
+                }
+            }
+        }
+        return ownerTasks;
+    }
+
+    private void cancelExecutionScopes(FlowExecution execution, Map<Long, Task> ownerTasks) {
+        if (FlowEngine.executionScopeService() == null) {
+            return;
+        }
+        List<org.dromara.warm.flow.core.entity.ExecutionScope> scopes =
+            FlowEngine.executionScopeService().listByInstanceId(execution.instance.getId());
+        if (CollUtil.isEmpty(scopes)) {
+            return;
+        }
+        ExecutionScopeCoordinator coordinator = new ExecutionScopeCoordinator();
+        for (org.dromara.warm.flow.core.entity.ExecutionScope scope : scopes) {
+            if (scope.getParentExecutionId() == null
+                && !org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_COMPLETED.equals(scope.getStatus())
+                && !org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_CANCELLED.equals(scope.getStatus())
+                && !org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_ERROR.equals(scope.getStatus())) {
+                coordinator.cancelTree(scope.getId(), org.dromara.warm.flow.core.constant.FlowCons.EXEC_STATUS_CANCELLED
+                    , (canceled, ownerTask) -> EmbeddedSubProcessPropagator.fireContainerCancel(execution, canceled
+                        , ownerTask != null ? ownerTask : ownerTasks.get(canceled.getId())));
+            }
+        }
     }
 }

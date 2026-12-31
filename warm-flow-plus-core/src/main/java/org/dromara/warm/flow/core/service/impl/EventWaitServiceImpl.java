@@ -112,6 +112,7 @@ public class EventWaitServiceImpl extends WarmServiceImpl<FlowEventWaitDao<Event
             return new ArrayList<>();
         }
         return list(FlowEngine.newEventWait().setInstanceId(instanceId)).stream()
+            .filter(wait -> wait.getWaitKind() == null || EventCons.WAIT_KIND_EVENT.equals(wait.getWaitKind()))
             .filter(wait -> EventCons.STATUS_WAITING.equals(wait.getStatus())
                 || EventCons.STATUS_RETRY.equals(wait.getStatus()))
             .collect(Collectors.toList());
@@ -317,6 +318,11 @@ public class EventWaitServiceImpl extends WarmServiceImpl<FlowEventWaitDao<Event
      */
     @Override
     public EventWait matchErrorWait(Long instanceId, Long attachedTaskId, String errorCode) {
+        return matchErrorWait(instanceId, attachedTaskId, errorCode, null);
+    }
+
+    @Override
+    public EventWait matchErrorWait(Long instanceId, Long attachedTaskId, String errorCode, Long executionId) {
         List<EventWait> waits;
         String expectedType;
         if (ObjectUtil.isNotNull(attachedTaskId)) {
@@ -326,22 +332,41 @@ public class EventWaitServiceImpl extends WarmServiceImpl<FlowEventWaitDao<Event
             expectedType = EventType.ERROR_CATCH.getValue();
             waits = list(FlowEngine.newEventWait().setInstanceId(instanceId));
         }
+        EventWait exact = null;
         EventWait wildcard = null;
+        java.util.Set<Long> activeExecutions = new java.util.HashSet<>();
+        boolean multiScope = false;
         for (EventWait wait : waits) {
-            boolean matched = expectedType.equals(wait.getEventType())
+            boolean isEventKind = wait.getWaitKind() == null || EventCons.WAIT_KIND_EVENT.equals(wait.getWaitKind());
+            boolean matched = isEventKind
+                && expectedType.equals(wait.getEventType())
                 && (EventCons.STATUS_WAITING.equals(wait.getStatus())
                 || EventCons.STATUS_RETRY.equals(wait.getStatus()));
             if (!matched) {
                 continue;
             }
+            if (executionId != null && !java.util.Objects.equals(wait.getExecutionId(), executionId)) {
+                continue;
+            }
+            if (attachedTaskId == null) {
+                activeExecutions.add(wait.getExecutionId());
+                if (activeExecutions.size() > 1) {
+                    multiScope = true;
+                }
+            }
             if (StringUtils.isNotEmpty(wait.getEventName()) && wait.getEventName().equals(errorCode)) {
-                return wait;
+                if (exact == null) {
+                    exact = wait;
+                }
             }
             if (StringUtils.isEmpty(wait.getEventName()) && wildcard == null) {
                 wildcard = wait;
             }
         }
-        return wildcard;
+        if (multiScope) {
+            throw new FlowException("实例存在多个活跃子流程作用域等待同一事件，请指定 executionId 触发");
+        }
+        return exact != null ? exact : wildcard;
     }
 
     /**

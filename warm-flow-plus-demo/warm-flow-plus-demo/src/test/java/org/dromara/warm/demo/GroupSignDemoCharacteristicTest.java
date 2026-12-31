@@ -8,7 +8,6 @@ import org.dromara.warm.demo.config.DemoPermissionHandler;
 import org.dromara.warm.demo.mapper.DemoTaskQueryMapper;
 import org.dromara.warm.demo.service.UserService;
 import org.dromara.warm.demo.vo.DemoUserVo;
-import org.dromara.warm.flow.orm.entity.FlowTask;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

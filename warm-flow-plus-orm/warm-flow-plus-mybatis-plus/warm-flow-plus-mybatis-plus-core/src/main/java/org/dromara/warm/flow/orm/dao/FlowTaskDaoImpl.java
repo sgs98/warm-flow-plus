@@ -18,6 +18,7 @@ package org.dromara.warm.flow.orm.dao;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.dromara.warm.flow.core.invoker.FrameInvoker;
 import org.dromara.warm.flow.core.orm.dao.FlowTaskDao;
+import org.dromara.warm.flow.core.utils.CollUtil;
 import org.dromara.warm.flow.orm.entity.FlowTask;
 import org.dromara.warm.flow.orm.mapper.FlowTaskMapper;
 
@@ -57,6 +58,20 @@ public class FlowTaskDaoImpl extends WarmDaoImpl<FlowTask> implements FlowTaskDa
         LambdaQueryWrapper<FlowTask> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(FlowTask::getInstanceId, instanceId);
         queryWrapper.in(FlowTask::getNodeCode, nodeCodes);
+        lockRead(queryWrapper);
+        return getMapper().selectList(queryWrapper);
+    }
+
+    @Override
+    public List<FlowTask> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        LambdaQueryWrapper<FlowTask> queryWrapper = new LambdaQueryWrapper<>();
+        queryWrapper.eq(FlowTask::getInstanceId, instanceId);
+        if (executionId == null) {
+            queryWrapper.isNull(FlowTask::getExecutionId);
+        } else {
+            queryWrapper.eq(FlowTask::getExecutionId, executionId);
+        }
+        queryWrapper.in(CollUtil.isNotEmpty(nodeCodes), FlowTask::getNodeCode, nodeCodes);
         lockRead(queryWrapper);
         return getMapper().selectList(queryWrapper);
     }

@@ -53,6 +53,31 @@ public interface Listener extends Serializable {
     String LISTENER_FORM_LOAD = "formLoad";
 
     /**
+     * 内置子流程容器进入来源。
+     */
+    String SUB_PROCESS_START = "SUB_PROCESS_START";
+
+    /**
+     * 内置子流程正常完成来源。
+     */
+    String SUB_PROCESS_PASS = "SUB_PROCESS_PASS";
+
+    /**
+     * 内置子流程错误中断来源。
+     */
+    String SUB_PROCESS_ERROR = "SUB_PROCESS_ERROR";
+
+    /**
+     * 内置子流程超时中断来源。
+     */
+    String SUB_PROCESS_TIMEOUT = "SUB_PROCESS_TIMEOUT";
+
+    /**
+     * 内置子流程被父级取消来源。
+     */
+    String SUB_PROCESS_CANCEL = "SUB_PROCESS_CANCEL";
+
+    /**
      * 执行监听器回调。
      *
      * @param variable 监听器上下文变量

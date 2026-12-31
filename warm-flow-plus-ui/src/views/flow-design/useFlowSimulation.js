@@ -1,9 +1,9 @@
 import { nextTick, onUnmounted, ref } from 'vue'
 import { simulateJson } from '@/api/flow/definition'
-import { logicFlowJsonToWarmFlow } from '@/components/design/common/js/tool'
+import { logicFlowJsonToWarmFlow, stripDesignerDefConfig } from '@/components/design/common/js/tool'
 import './simulation.css'
 
-export function useFlowSimulation({ lf, logicJson, definitionId, containerRef, suppressDirty }) {
+export function useFlowSimulation({ lf, logicJson, definitionId, containerRef, suppressDirty, collectFullGraphData, onResult }) {
   const visible = ref(false)
   const variablesText = ref('{}')
   const loading = ref(false)
@@ -94,13 +94,34 @@ export function useFlowSimulation({ lf, logicJson, definitionId, containerRef, s
     }
     let draft
     try {
-      const graphData = lf.value.getGraphData()
+      // 全量图统一收口：仿钉钉子画布下也提交完整草稿
+      const graphData = typeof collectFullGraphData === 'function'
+        ? collectFullGraphData() : lf.value.getGraphData()
       draft = JSON.parse(logicFlowJsonToWarmFlow({
         ...logicJson.value,
         id: definitionId.value,
         nodes: graphData.nodes,
         edges: graphData.edges
       }))
+      draft.defConfig = stripDesignerDefConfig(draft.defConfig)
+      // 已移除的外置子流程配置（callActivity）不再支持试运行
+      const removedCallActivityNode = (draft.nodeList || []).find(node => {
+        if (!node?.nodeConfig) return false
+        try {
+          const parsed = JSON.parse(node.nodeConfig)
+          return !!(parsed && parsed.callActivity !== undefined)
+        } catch (e) {
+          return false
+        }
+      })
+      if (removedCallActivityNode) {
+        error.value = `外置子流程功能已移除，请删除节点 ${removedCallActivityNode.nodeCode} 的 callActivity 配置`
+        if (!result.value?.success) {
+          sessionActive.value = false
+          restoreEditMode()
+        }
+        return false
+      }
     } catch (e) {
       error.value = e?.message || '流程草稿读取失败'
       if (!result.value?.success) {
@@ -130,6 +151,9 @@ export function useFlowSimulation({ lf, logicJson, definitionId, containerRef, s
       result.value = nextResult
       await nextTick()
       syncCanvas()
+      if (typeof onResult === 'function') {
+        onResult(nextResult)
+      }
       return true
     } catch (e) {
       error.value = e?.message || '试运行失败'

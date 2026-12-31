@@ -26,7 +26,7 @@
   - `warm-flow-plus-plugin-json`：JSON 序列化实现（`*-json-v1`：snack/snack4/jackson/fastjson2/gson；`*-json-jackson3`）。
   - `warm-flow-plus-plugin-ui`：设计器 / 流程图后端（`*-ui-core`、`*-ui-sb-web`、`*-vue3-ui`）。
 - `warm-flow-plus-ui`：流程设计器**前端工程（Vue3 + yarn）**，独立于 Maven 反应堆，不被父 `pom.xml` 的 `<modules>` 纳入。
-- `sql/`：建表与升级脚本，按数据库分目录：`mysql/`、`oracle/`、`postgresql/`、`sqlserver/`；每库一份全量建表脚本（文件名各库略有差异，如 `warm-flow-all.sql` / `oracle-wram-flow-all.sql` / `sqlserver.sql`），MySQL 另有 `v1-upgrade/` 版本升级脚本。
+- `sql/`：建表与升级脚本，按数据库分目录：`mysql/`、`oracle/`、`postgresql/`、`sqlserver/`；每库一份全量建表脚本（文件名各库略有差异，如 `warm-flow-all.sql` / `oracle-wram-flow-all.sql` / `sqlserver.sql`），各库目录下均有 `v1-upgrade/` 版本升级脚本（MySQL 另有历史版本升级脚本）。
 - 测试分两处：仓库内 `warm-flow-plus-core/src/test`（54 个）与 `warm-flow-plus-orm/**/src/test`（5 个）维护单元 / 特性 / H2 SQL 测试（JUnit 5）；跨库、跨生态的集成测试在独立仓库 `warm-flow-test`（gitee）。
 
 ## 技术基线
@@ -137,7 +137,7 @@
 
 ## SQL 与数据库
 
-- 表结构改动必须**同步四套脚本**：`sql/mysql`、`sql/oracle`、`sql/postgresql`、`sql/sqlserver` 的全量脚本，并在 `sql/mysql/v1-upgrade/` 新增对应版本升级脚本（命名沿用 `warm-flow_x.x.x.sql`）。
+- 表结构改动必须**同步四套脚本**：`sql/mysql`、`sql/oracle`、`sql/postgresql`、`sql/sqlserver` 的全量脚本，并在各库目录的 `v1-upgrade/` 新增对应版本升级脚本（命名沿用 `warm-flow_x.x.x.sql`）。
 - 注意各库方言差异（类型、自增 / 序列、分页、大小写、关键字）；破坏性或迁移脚本必须写明用途、影响范围、回滚方式与各库兼容性，执行需用户明确批准。
 - 引擎自身维护**多租户与逻辑删除**（见 `WarmFlow.logicDelete` 等）；改动相关字段 / 行为要兼顾「引擎自带实现」与「复用 ORM 框架实现」两条路径。
 - 事件能力由 `WarmFlow.timerEnabled` 控制且默认关闭；新增事件表 / 字段必须同步四套全量脚本、MySQL 升级脚本与 `flow_event_wait` 的扫描、取消、租约索引，不能只改 ORM 实体或单一数据库。

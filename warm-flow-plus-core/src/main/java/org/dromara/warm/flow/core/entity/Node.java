@@ -367,6 +367,25 @@ public interface Node extends RootEntity {
     Node setInterrupting(Boolean interrupting);
 
     /**
+     * 获取直接所属的内置子流程容器节点编码；根流程节点返回 {@code null}。
+     *
+     * @return 容器节点编码
+     */
+    default String getScopeNodeCode() {
+        return null;
+    }
+
+    /**
+     * 设置直接所属的内置子流程容器节点编码；根流程节点传 {@code null}。
+     *
+     * @param scopeNodeCode 容器节点编码
+     * @return 当前节点
+     */
+    default Node setScopeNodeCode(String scopeNodeCode) {
+        return this;
+    }
+
+    /**
      * 获取当前节点的出口连线列表。
      *
      * @return 出口连线列表
@@ -410,6 +429,7 @@ public interface Node extends RootEntity {
             .setEventType(this.getEventType())
             .setEventName(this.getEventName())
             .setAttachedToNodeCode(this.getAttachedToNodeCode())
-            .setInterrupting(this.getInterrupting());
+            .setInterrupting(this.getInterrupting())
+            .setScopeNodeCode(this.getScopeNodeCode());
     }
 }

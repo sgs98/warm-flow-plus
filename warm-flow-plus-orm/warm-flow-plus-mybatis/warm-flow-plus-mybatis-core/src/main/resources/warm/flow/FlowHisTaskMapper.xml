@@ -31,6 +31,7 @@
         <result property="tenantId" column="tenant_id"/>
         <result property="flowName" column="flow_name"/>
         <result property="delFlag" column="del_flag"/>
+        <result property="executionId" column="execution_id"/>
     </resultMap>
 
     <sql id="selectVo">
@@ -57,7 +58,8 @@
                t.create_time,
                t.update_time,
                t.tenant_id,
-               t.del_flag
+               t.del_flag,
+               t.execution_id
         from flow_his_task t
     </sql>
 
@@ -103,6 +105,7 @@
             <if test="entity.updateTime != null">and t.update_time = #{entity.updateTime}</if>
             <if test="entity.delFlag != null  and entity.delFlag != ''">and t.del_flag = #{entity.delFlag}</if>
             <if test="entity.tenantId != null  and entity.tenantId != ''">and t.tenant_id = #{entity.tenantId}</if>
+            <if test="entity.executionId != null">and t.execution_id = #{entity.executionId}</if>
         </where>
     </sql>
 
@@ -161,7 +164,8 @@
         node_config,
         update_time,
         tenant_id,
-        del_flag
+        del_flag,
+        execution_id
         )
         values
         <foreach collection="list" item="item" separator=",">
@@ -189,7 +193,8 @@
             #{item.nodeConfig},
             #{item.updateTime},
             #{item.tenantId},
-            #{item.delFlag}
+            #{item.delFlag},
+            #{item.executionId}
             )
         </foreach>
     </sql>
@@ -219,7 +224,8 @@
         node_config,
         update_time,
         tenant_id,
-        del_flag
+        del_flag,
+        execution_id
         )
         <foreach collection="list" item="item" separator=" union all">
             select
@@ -246,7 +252,8 @@
             #{item.nodeConfig},
             #{item.updateTime},
             #{item.tenantId},
-            #{item.delFlag}
+            #{item.delFlag},
+            #{item.executionId}
             from dual
         </foreach>
     </sql>
@@ -312,6 +319,25 @@
         <if test="@org.dromara.warm.flow.orm.dao.InstanceRowLock@isCurrentRead()">FOR UPDATE</if>
     </select>
 
+    <select id="selectByScope" resultMap="FlowHisTaskResult">
+        <include refid="selectVo"/>
+        where t.instance_id = #{instanceId}
+        <choose>
+            <when test="executionId != null">and t.execution_id = #{executionId}</when>
+            <otherwise>and t.execution_id is null</otherwise>
+        </choose>
+        <if test="nodeCodes != null and nodeCodes.size() > 0">
+            and t.node_code in
+            <foreach item="nodeCode" collection="nodeCodes" open="(" separator="," close=")">
+                #{nodeCode}
+            </foreach>
+        </if>
+        <if test="entity.delFlag != null  and entity.delFlag != ''">and t.del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null  and entity.tenantId != ''">and t.tenant_id = #{entity.tenantId}</if>
+        order by t.create_time desc
+        <if test="@org.dromara.warm.flow.orm.dao.InstanceRowLock@isCurrentRead()">FOR UPDATE</if>
+    </select>
+
     <insert id="insert" parameterType="org.dromara.warm.flow.orm.entity.FlowHisTask">
         insert into flow_his_task
         <trim prefix="(" suffix=")" suffixOverrides=",">
@@ -339,6 +365,7 @@
             <if test="updateTime != null">update_time,</if>
             <if test="tenantId != null and tenantId != ''">tenant_id,</if>
             <if test="delFlag != null and delFlag != ''">del_flag,</if>
+            <if test="executionId != null">execution_id,</if>
         </trim>
         <trim prefix="values (" suffix=")" suffixOverrides=",">
             <if test="id != null">#{id},</if>
@@ -365,6 +392,7 @@
             <if test="updateTime != null">#{updateTime},</if>
             <if test="tenantId != null and tenantId != ''">#{tenantId},</if>
             <if test="delFlag != null and delFlag != ''">#{delFlag},</if>
+            <if test="executionId != null">#{executionId},</if>
         </trim>
     </insert>
 
@@ -391,6 +419,7 @@
             <if test="nodeConfig != null">node_config = #{nodeConfig},</if>
             <if test="createTime != null">create_time = #{createTime},</if>
             <if test="updateTime != null">update_time = #{updateTime},</if>
+            <if test="executionId != null">execution_id = #{executionId},</if>
         </trim>
         where id = #{id}
         <if test="delFlag != null  and delFlag != ''">and del_flag = #{delFlag}</if>

@@ -75,6 +75,11 @@ public class WorkflowContext {
     private String targetNodeCode;
 
     /**
+     * 可选的定向执行作用域 ID（同一实例存在多个活跃内置子流程作用域时用于精确触发）。
+     */
+    private Long executionId;
+
+    /**
      * 指定的后续节点办理人集合。
      */
     private List<String> nextHandlers;

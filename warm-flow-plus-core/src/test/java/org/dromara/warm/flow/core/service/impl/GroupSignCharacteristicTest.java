@@ -529,7 +529,7 @@ class GroupSignCharacteristicTest {
                 return resolver.apply(handlers);
             }
         });
-        FlowEngine.initPermissionHandler(null);
+        FlowEngine.initPermissionHandler();
     }
 
     private WorkflowContext context(String handler, String... permissions) {

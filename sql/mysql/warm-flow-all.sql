@@ -49,6 +49,7 @@ CREATE TABLE `flow_node`
     `event_name`      varchar(100)  DEFAULT NULL COMMENT '事件名称（消息事件使用）',
     `attached_to_node_code` varchar(100) DEFAULT NULL COMMENT '边界事件附着的任务节点编码',
     `interrupting`    tinyint(1)    DEFAULT NULL COMMENT '边界事件是否中断型',
+    `scope_node_code` varchar(100)  DEFAULT NULL COMMENT '直接所属的内置子流程容器节点编码（根流程节点为空）',
     `del_flag`        char(1)       DEFAULT '0' COMMENT '删除标志',
     `tenant_id`       varchar(40)   DEFAULT NULL COMMENT '租户id',
     PRIMARY KEY (`id`) USING BTREE
@@ -108,13 +109,15 @@ CREATE TABLE `flow_task`
     `flow_status`     varchar(20) NOT NULL COMMENT '任务状态（pending待审批 pass通过 auto_pass自动审批 back退回 invalid失效 take_back拿回 copy抄送；任务结果，勿套用实例状态编码）',
     `form_custom`   char(1)      DEFAULT 'N' COMMENT '审批表单是否自定义（Y是 N否）',
     `form_path`     varchar(100) DEFAULT NULL COMMENT '审批表单路径',
+    `execution_id`  bigint       DEFAULT NULL COMMENT '所属执行作用域id（flow_execution.id）',
     `create_time`   datetime     DEFAULT NULL COMMENT '创建时间',
     `create_by`       varchar(64)          DEFAULT '' COMMENT '创建人',
     `update_time`   datetime     DEFAULT NULL COMMENT '更新时间',
     `update_by`       varchar(64)          DEFAULT '' COMMENT '更新人',
     `del_flag`      char(1)      DEFAULT '0' COMMENT '删除标志',
     `tenant_id`     varchar(40)  DEFAULT NULL COMMENT '租户id',
-    PRIMARY KEY (`id`) USING BTREE
+    PRIMARY KEY (`id`) USING BTREE,
+    KEY `idx_flow_task_ins_exec` (`instance_id`, `execution_id`) USING BTREE
 ) ENGINE = InnoDB COMMENT ='待办任务表';
 
 CREATE TABLE `flow_his_task`
@@ -139,11 +142,13 @@ CREATE TABLE `flow_his_task`
     `variable`         TEXT                         DEFAULT NULL COMMENT '任务变量',
     `ext`              TEXT                         DEFAULT NULL COMMENT '业务详情 存业务表对象json字符串',
     `node_config`      TEXT                         DEFAULT NULL COMMENT '节点配置（服务任务等引擎配置与自定义扩展属性json）',
+    `execution_id`     bigint(20)                   DEFAULT NULL COMMENT '所属执行作用域id（flow_execution.id）',
     `create_time`      datetime                     DEFAULT NULL COMMENT '任务开始时间',
     `update_time`      datetime                     DEFAULT NULL COMMENT '审批完成时间',
     `del_flag`         char(1)                      DEFAULT '0' COMMENT '删除标志',
     `tenant_id`        varchar(40)                  DEFAULT NULL COMMENT '租户id',
-    PRIMARY KEY (`id`) USING BTREE
+    PRIMARY KEY (`id`) USING BTREE,
+    KEY `idx_flow_his_task_ins_exec` (`instance_id`, `execution_id`) USING BTREE
 ) ENGINE = InnoDB COMMENT ='历史任务记录表';
 
 
@@ -165,36 +170,38 @@ CREATE TABLE `flow_user`
     KEY `user_associated` (`associated`) USING BTREE
 ) ENGINE = InnoDB COMMENT ='流程用户表';
 
--- 事件等待表：定时 / 消息等需要“等待”的事件统一落在此表，状态独立于 flow_status。
--- 表结构变更适用于 2.1.0；事件能力默认关闭，旧数据不受影响。
+-- 事件等待表：定时 / 消息等需要“等待”的记录统一落在此表，状态独立于 flow_status。
+-- 表结构变更适用于 2.1.0 / 2.2.0；定时器默认关闭，子流程无需启用开关。
 CREATE TABLE `flow_event_wait`
 (
-    `id`               bigint       NOT NULL COMMENT '主键id',
-    `tenant_id`        varchar(40)  DEFAULT NULL COMMENT '租户id',
-    `del_flag`         char(1)      DEFAULT '0' COMMENT '删除标志',
-    `definition_id`    bigint       DEFAULT NULL COMMENT '流程定义id（定时启动事件必须有）',
-    `instance_id`      bigint       DEFAULT NULL COMMENT '流程实例id（实例等待事件必须有）',
-    `node_code`        varchar(100) DEFAULT NULL COMMENT '事件节点编码（定位沿用 definition_id + node_code）',
-    `event_type`       varchar(40)  NOT NULL COMMENT '事件类型（MESSAGE_START TIMER_START TIMER_CATCH MESSAGE_CATCH MESSAGE_THROW TIMER_BOUNDARY MESSAGE_BOUNDARY ERROR_CATCH ERROR_BOUNDARY TERMINATE_END MESSAGE_END）',
-    `event_name`       varchar(100) DEFAULT NULL COMMENT '事件名称（消息事件使用）',
-    `attached_task_id` bigint       DEFAULT NULL COMMENT '边界事件关联的待办任务id',
-    `trigger_type`     varchar(40)  DEFAULT NULL COMMENT '触发策略类型（AFTER FIXED POINT_IN_TIME）',
-    `trigger_interval` varchar(100) DEFAULT NULL COMMENT '触发策略原始配置',
-    `next_trigger_at`  datetime     DEFAULT NULL COMMENT '下次触发时间',
-    `timezone`         varchar(40)  DEFAULT NULL COMMENT '定时触发使用的时区',
-    `repeat_count`     int          DEFAULT NULL COMMENT '已触发次数',
-    `max_repeat_count` int          DEFAULT NULL COMMENT '最大触发次数',
-    `status`           varchar(20)  NOT NULL COMMENT '等待状态（WAITING RUNNING CANCELLED RETRY DEAD）',
-    `retry_count`      int          DEFAULT NULL COMMENT '已重试次数',
-    `max_retry_count`  int          DEFAULT NULL COMMENT '最大重试次数',
-    `retry_at`         datetime     DEFAULT NULL COMMENT '下次重试时间',
-    `lock_owner`       varchar(64)  DEFAULT NULL COMMENT '抢占持有者标识',
-    `lock_until`       datetime     DEFAULT NULL COMMENT '抢占租约到期时间',
-    `version`          int          DEFAULT NULL COMMENT '乐观锁版本号',
-    `payload`          text         COMMENT '消息事件接收的业务载荷',
-    `last_error`       varchar(500) DEFAULT NULL COMMENT '最近一次失败原因摘要',
-    `create_time`      datetime     DEFAULT NULL COMMENT '创建时间',
-    `update_time`      datetime     DEFAULT NULL COMMENT '更新时间',
+    `id`                  bigint       NOT NULL COMMENT '主键id',
+    `tenant_id`           varchar(40)  DEFAULT NULL COMMENT '租户id',
+    `del_flag`            char(1)      DEFAULT '0' COMMENT '删除标志',
+    `definition_id`       bigint       DEFAULT NULL COMMENT '流程定义id（定时启动事件必须有）',
+    `instance_id`         bigint       DEFAULT NULL COMMENT '流程实例id（实例等待事件必须有）',
+    `execution_id`        bigint       DEFAULT NULL COMMENT '所属执行作用域id（flow_execution.id）',
+    `node_code`           varchar(100) DEFAULT NULL COMMENT '事件或子流程节点编码（定位沿用 definition_id + node_code）',
+    `wait_kind`           varchar(20)  DEFAULT 'EVENT' COMMENT '等待分类（EVENT事件等待，空值兼容为EVENT）',
+    `event_type`          varchar(40)  NOT NULL COMMENT '事件类型',
+    `event_name`          varchar(100) DEFAULT NULL COMMENT '事件名称（消息事件或错误码使用）',
+    `attached_task_id`    bigint       DEFAULT NULL COMMENT '边界事件关联的待办任务id',
+    `trigger_type`        varchar(40)  DEFAULT NULL COMMENT '触发策略类型（AFTER FIXED POINT_IN_TIME）',
+    `trigger_interval`    varchar(100) DEFAULT NULL COMMENT '触发策略原始配置',
+    `next_trigger_at`     datetime     DEFAULT NULL COMMENT '下次触发时间',
+    `timezone`            varchar(40)  DEFAULT NULL COMMENT '定时触发使用的时区',
+    `repeat_count`        int          DEFAULT NULL COMMENT '已触发次数',
+    `max_repeat_count`    int          DEFAULT NULL COMMENT '最大触发次数',
+    `status`              varchar(20)  NOT NULL COMMENT '等待状态（WAITING RUNNING CANCELLED RETRY DEAD）',
+    `retry_count`         int          DEFAULT NULL COMMENT '已重试次数',
+    `max_retry_count`     int          DEFAULT NULL COMMENT '最大重试次数',
+    `retry_at`            datetime     DEFAULT NULL COMMENT '下次重试时间',
+    `lock_owner`          varchar(64)  DEFAULT NULL COMMENT '抢占持有者标识',
+    `lock_until`          datetime     DEFAULT NULL COMMENT '抢占租约到期时间',
+    `version`             int          DEFAULT NULL COMMENT '乐观锁版本号',
+    `payload`             text         COMMENT '消息事件接收的业务载荷',
+    `last_error`          varchar(500) DEFAULT NULL COMMENT '最近一次失败原因摘要',
+    `create_time`         datetime     DEFAULT NULL COMMENT '创建时间',
+    `update_time`         datetime     DEFAULT NULL COMMENT '更新时间',
     PRIMARY KEY (`id`) USING BTREE,
     KEY `event_wait_status_next` (`status`, `next_trigger_at`, `id`) USING BTREE,
     KEY `event_wait_status_retry` (`status`, `retry_at`, `id`) USING BTREE,
@@ -202,5 +209,28 @@ CREATE TABLE `flow_event_wait`
     KEY `event_wait_tenant_status_retry` (`tenant_id`, `status`, `retry_at`, `id`) USING BTREE,
     KEY `event_wait_instance_task` (`instance_id`, `attached_task_id`) USING BTREE,
     KEY `event_wait_name_instance_status` (`event_name`, `instance_id`, `status`) USING BTREE,
-    KEY `event_wait_def_node_status` (`definition_id`, `node_code`, `status`) USING BTREE
+    KEY `event_wait_def_node_status` (`definition_id`, `node_code`, `status`) USING BTREE,
+    KEY `idx_event_wait_ins_exec` (`instance_id`, `execution_id`, `status`) USING BTREE
 ) ENGINE = InnoDB COMMENT ='事件等待表';
+
+-- 流程执行作用域表（2.2.0 子流程底座：持久化实例根作用域 ROOT 与内置子流程作用域 EMBEDDED）
+CREATE TABLE `flow_execution`
+(
+    `id`                  bigint       NOT NULL COMMENT '主键id',
+    `instance_id`         bigint       NOT NULL COMMENT '所属流程实例id',
+    `parent_execution_id` bigint       DEFAULT NULL COMMENT '父执行作用域id（根作用域为空）',
+    `owner_task_id`       bigint       DEFAULT NULL COMMENT '创建本次内置子流程调用的父容器等待任务id（根作用域为空，非空唯一）',
+    `node_code`           varchar(100) DEFAULT NULL COMMENT '创建该作用域的内置子流程容器节点编码（根作用域为空）',
+    `execution_type`      varchar(20)  NOT NULL COMMENT '作用域类型（ROOT根作用域 EMBEDDED内置子流程作用域）',
+    `status`              varchar(20)  NOT NULL COMMENT '作用域状态（ACTIVE RECONFIGURING COMPLETING COMPLETED CANCELLED ERROR）',
+    `active_count`        int          NOT NULL DEFAULT '1' COMMENT '当前作用域活动业务路径持有数',
+    `version`             int          NOT NULL DEFAULT '0' COMMENT '乐观锁版本号',
+    `create_time`         datetime     DEFAULT NULL COMMENT '创建时间',
+    `update_time`         datetime     DEFAULT NULL COMMENT '更新时间',
+    `del_flag`            char(1)      DEFAULT '0' COMMENT '删除标志',
+    `tenant_id`           varchar(40)  DEFAULT NULL COMMENT '租户id',
+    PRIMARY KEY (`id`) USING BTREE,
+    UNIQUE KEY `uk_flow_exec_owner_task` (`owner_task_id`) USING BTREE,
+    KEY `idx_flow_exec_ins` (`instance_id`, `status`) USING BTREE,
+    KEY `idx_flow_exec_parent` (`parent_execution_id`) USING BTREE
+) ENGINE = InnoDB COMMENT ='流程执行作用域表';

@@ -21,6 +21,11 @@ export class BaseNodeView extends HtmlNode {
       nodeConfig: props.model.properties.nodeConfig,
       eventType: props.model.properties.eventType,
       eventName: props.model.properties.eventName,
+      readOnly: props.graphModel.editConfigModel.isSilentMode,
+      collapsed: !!props.model.properties._collapsed,
+      onToggleCollapse: () => props.graphModel.eventCenter.emit('embedded:toggle-collapse', { id: props.model.id }),
+      embeddedCount: props.model.properties._embeddedCount || 0,
+      embeddedNested: !!props.model.properties._embeddedNested,
       type: props.model.type,
       fill: nodeStyle.fill,
       stroke: nodeStyle._statusHex || nodeStyle.stroke,
@@ -54,7 +59,10 @@ export class BaseNodeView extends HtmlNode {
           || currentProperties.nodeConfig !== preProperties.nodeConfig
           || currentProperties.eventType !== preProperties.eventType
           || currentProperties.eventName !== preProperties.eventName
-          || currentProperties.chartStatusColor !== preProperties.chartStatusColor) {
+          || currentProperties.chartStatusColor !== preProperties.chartStatusColor
+          || currentProperties._collapsed !== preProperties._collapsed
+          || currentProperties._embeddedCount !== preProperties._embeddedCount
+          || currentProperties._embeddedNested !== preProperties._embeddedNested) {
         this.preProperties = this.currentProperties;
         flag = true
       }
@@ -91,11 +99,17 @@ export class BaseNodeView extends HtmlNode {
       this.r.component.props.collaborativeWay = this.props.model.properties.collaborativeWay
       this.r.component.props.nodeRatio = this.props.model.properties.nodeRatio
       this.r.component.props.cooperateType = this.props.model.properties.cooperateType
+      // 切换执行轮次时 LogicFlow 会复用同一节点，颜色也要跟随新状态刷新。
+      const nodeStyle = this.props.model.getNodeStyle()
+      this.r.component.props.stroke = nodeStyle._statusHex || nodeStyle.stroke
       this.r.component.props.status = this.props.model.properties.status
       this.r.component.props.nodeConfig = this.props.model.properties.nodeConfig
       this.r.component.props.eventType = this.props.model.properties.eventType
       this.r.component.props.eventName = this.props.model.properties.eventName
       this.r.component.props.chartStatusColor = this.props.model.properties.chartStatusColor
+      this.r.component.props.collapsed = !!this.props.model.properties._collapsed
+      this.r.component.props.embeddedCount = this.props.model.properties._embeddedCount || 0
+      this.r.component.props.embeddedNested = !!this.props.model.properties._embeddedNested
       this.r.component.props.selected = this.props.model.isSelected
     }
   }

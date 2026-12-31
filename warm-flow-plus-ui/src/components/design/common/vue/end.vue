@@ -4,7 +4,7 @@
       <div class="base-settings-section">
         <div class="base-settings-content">
           <el-form-item label="节点编码：" prop="nodeCode">
-            <el-input v-model="form.nodeCode" :disabled="disabled"></el-input>
+            <el-input v-model="form.nodeCode" :disabled="disabled || !!form.scopeNodeCode"></el-input>
           </el-form-item>
           <el-form-item label="节点名称：" prop="nodeName">
             <el-input v-model="form.nodeName" ref="nodeInput" :disabled="disabled" @change="nodeNameChange"></el-input>

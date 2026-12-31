@@ -358,4 +358,43 @@ public interface EventWait extends RootEntity {
      * @return 当前记录
      */
     EventWait setLastError(String lastError);
+
+    /**
+     * 获取所属执行作用域主键（{@code flow_execution.id}）；定义级或隐式根记录为 {@code null}。
+     *
+     * @return 执行作用域 ID
+     */
+    default Long getExecutionId() {
+        return null;
+    }
+
+    /**
+     * 设置所属执行作用域主键。
+     *
+     * @param executionId 执行作用域 ID
+     * @return 当前记录
+     */
+    default EventWait setExecutionId(Long executionId) {
+        return this;
+    }
+
+    /**
+     * 获取等待记录分类（{@code EVENT}）；旧数据为空时按 {@code EVENT} 解释。
+     *
+     * @return 等待记录分类
+     */
+    default String getWaitKind() {
+        return null;
+    }
+
+    /**
+     * 设置等待记录分类。
+     *
+     * @param waitKind 等待记录分类
+     * @return 当前记录
+     */
+    default EventWait setWaitKind(String waitKind) {
+        return this;
+    }
+
 }

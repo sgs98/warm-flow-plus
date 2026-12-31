@@ -8,6 +8,7 @@ import org.dromara.warm.flow.core.entity.Node;
 import org.dromara.warm.flow.core.entity.Task;
 import org.dromara.warm.flow.core.enums.NodeType;
 import org.dromara.warm.flow.core.enums.SkipType;
+import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.utils.CollUtil;
 import org.dromara.warm.flow.core.utils.StreamUtils;
 import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
@@ -48,14 +49,37 @@ final class FlowPathResolver {
 
     PathWayData resolve(Task task, Node nowNode, Instance instance, WorkflowContext context, String skipType
         , FlowCombine flowCombine, List<Task> stagedTasks, String internalTargetNodeCode) {
-        PathWayData pathWayData = new PathWayData().setInsId(task.getInstanceId())
+        return resolve(instance, task.getExecutionId(), nowNode, context, skipType, flowCombine
+            , stagedTasks, internalTargetNodeCode);
+    }
+
+    /**
+     * 按指定执行作用域解析后续路径与网关读写语义，供事件出口、子流程恢复等无当前待办的场景复用。
+     *
+     * @param instance     流程实例
+     * @param executionId  当前操作所属执行作用域 ID（可为空，表示 legacy 隐式根）
+     * @param nowNode      当前流程节点
+     * @param context      流程执行上下文
+     * @param skipType     本次流转类型
+     * @param flowCombine  流程定义组合数据
+     * @param stagedTasks  本次尚未落库的暂存任务
+     * @param internalTargetNodeCode 指定目标节点编码，可为空
+     * @return 本次流转的途经节点、跳转线和目标节点
+     */
+    PathWayData resolve(Instance instance, Long executionId, Node nowNode, WorkflowContext context, String skipType
+        , FlowCombine flowCombine, List<Task> stagedTasks, String internalTargetNodeCode) {
+        PathWayData pathWayData = new PathWayData().setInsId(instance.getId())
             .setSkipType(skipType);
         String target = internalTargetNodeCode == null ? context.getTargetNodeCode() : internalTargetNodeCode;
         Node nextNode = FlowEngine.nodeService().getNextNode(nowNode, target
             , skipType, pathWayData, flowCombine);
         List<Node> nextNodes = FlowEngine.nodeService().getNextByCheckGateway(context.getVariables()
             , nextNode, pathWayData, flowCombine);
-        retainJoinPath(pathWayData, instance, nextNodes, flowCombine, stagedTasks);
+        retainJoinPath(pathWayData, instance, nextNodes, flowCombine, executionId, stagedTasks);
+        if (executionId != null && nextNodes.size() > 1 && !SkipType.isReject(skipType)
+            && !new ExecutionScopeCoordinator().split(executionId, nextNodes.size())) {
+            throw new FlowException("执行作用域活动计数更新失败: " + executionId);
+        }
         pathWayData.getTargetNodes().addAll(nextNodes);
         return pathWayData;
     }
@@ -69,7 +93,7 @@ final class FlowPathResolver {
      * @param flowCombine 流程定义组合数据
      */
     private void retainJoinPath(PathWayData pathWayData, Instance instance, List<Node> nextNodes
-        , FlowCombine flowCombine, List<Task> stagedTasks) {
+        , FlowCombine flowCombine, Long executionId, List<Task> stagedTasks) {
         if (SkipType.isReject(pathWayData.getSkipType())) {
             return;
         }
@@ -89,13 +113,10 @@ final class FlowPathResolver {
         List<Node> previousNodes = FlowEngine.nodeService().previousNodeList(
             gateways.get(gateways.size() - 1).getNodeCode(), flowCombine);
         List<String> previousNodeCodes = StreamUtils.toList(previousNodes, Node::getNodeCode);
-        List<Task> activePreviousTasks = new java.util.ArrayList<>(FlowEngine.taskService()
-            .getByInsIdAndNodeCodes(instance.getId(), previousNodeCodes));
-        if (CollUtil.isNotEmpty(stagedTasks)) {
-            stagedTasks.stream().filter(staged -> previousNodeCodes.contains(staged.getNodeCode()))
-                .forEach(activePreviousTasks::add);
-        }
-        if (activePreviousTasks.size() <= 1) {
+        ScopeActivityRepository repository = new ScopeActivityRepository();
+        int activeCarriers = repository.countActiveCarriers(instance.getId(), executionId, previousNodeCodes
+            , stagedTasks, null);
+        if (activeCarriers <= 1) {
             return;
         }
 
@@ -115,5 +136,9 @@ final class FlowPathResolver {
             }
             return reachedGateway.get();
         });
+        if (executionId != null) {
+            // 当前分支被汇聚点吸收：同一事务内 active_count -1，最后一条分支继续时计数不变
+            new ExecutionScopeCoordinator().adjust(executionId, -1);
+        }
     }
 }

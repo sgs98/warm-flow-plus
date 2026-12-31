@@ -34,4 +34,5 @@ public interface FlowInstanceMapper extends WarmMapper<FlowInstance> {
     int lockInstance(@Param("instanceId") Long instanceId, @Param("entity") FlowInstance entity);
 
     List<FlowInstance> getByDefIds(@Param("defIds") List<Long> defIds, @Param("entity") FlowInstance flowInstance);
+
 }

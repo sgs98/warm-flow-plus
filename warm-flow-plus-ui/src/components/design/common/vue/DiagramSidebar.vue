@@ -81,6 +81,7 @@ import {
   startIcon, betweenIcon, endIcon, serviceIcon,
   gatewayIcon, serialIcon, parallelIcon, inclusiveIcon,
   eventIcon, timerEventIcon, messageEventIcon, errorEventIcon, boundaryEventIcon,
+  embeddedSubProcessIcon,
 } from '@/components/design/classics/js/sidebarIcons.js'
 
 const emit = defineEmits(['dragInNode'])
@@ -91,6 +92,10 @@ const flowNodes = [
   { type: 'between', text: '中间节点', label: '中间节点', icon: betweenIcon,
     properties: { collaborativeWay: '1', nodeRatio: '0', cooperateType: 'parallel' } },
   { type: 'service', text: '服务任务', label: '服务任务', icon: serviceIcon, properties: {} },
+  {
+    type: 'between', text: '内置子流程', label: '内置子流程', icon: embeddedSubProcessIcon,
+    properties: { collaborativeWay: '1', nodeRatio: '0', cooperateType: 'parallel', _embeddedPending: true }
+  },
   { type: 'end', text: '结束', label: '结束', icon: endIcon },
 ]
 

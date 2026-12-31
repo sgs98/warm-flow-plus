@@ -342,4 +342,32 @@ public interface FlowEventWaitDao<T extends EventWait> extends WarmDao<T> {
      * @return 本次取消的记录数
      */
     int cancelByDefinitionId(Long definitionId, Date now);
+
+
+
+
+    /**
+     * 按流程实例与执行作用域查询等待记录（{@code executionId == null} 匹配 {@code execution_id IS NULL}）。
+     */
+    default List<EventWait> selectByScope(Long instanceId, Long executionId, String waitKind) {
+        throw new UnsupportedOperationException("当前 FlowEventWaitDao 未实现按执行作用域查询等待记录");
+    }
+
+
+    /**
+     * 按流程实例与执行作用域批量取消活动等待记录（{@code WAITING / RETRY / RUNNING -> CANCELLED}，递增版本号并清租约）。
+     */
+    default int cancelByExecutionId(Long instanceId, Long executionId, Date now, Long excludedWaitId) {
+        throw new UnsupportedOperationException("当前 FlowEventWaitDao 未实现按执行作用域取消等待记录");
+    }
+
+
+
+
+
+
+
+
+
+
 }

@@ -31,6 +31,7 @@ import org.dromara.warm.flow.core.orm.dao.FlowInstanceDao;
 import org.dromara.warm.flow.core.orm.service.impl.WarmServiceImpl;
 import org.dromara.warm.flow.core.service.InsService;
 import org.dromara.warm.flow.core.timer.TimerWorkerId;
+import org.dromara.warm.flow.core.tx.FlowMutationExecutor;
 import org.dromara.warm.flow.core.utils.AssertUtil;
 import org.dromara.warm.flow.core.utils.CollUtil;
 import org.dromara.warm.flow.core.utils.MapUtil;
@@ -78,8 +79,9 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
     public Instance start(String businessId, String flowCode, WorkflowContext context) {
         AssertUtil.isNull(flowCode, ExceptionCons.NULL_FLOW_CODE);
         AssertUtil.isEmpty(businessId, ExceptionCons.NULL_BUSINESS_ID);
-        FlowExecution execution = FlowExecution.loadStart(flowCode, context);
-        return new FlowStartChain(this, businessId).pipeline().run(execution);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> new FlowStartChain(this, businessId)
+                .pipeline().run(FlowExecution.loadStart(flowCode, context)));
     }
 
     /**
@@ -104,8 +106,9 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
             merged.putAll(payload);
             context.setVariables(merged);
         }
-        FlowExecution execution = FlowExecution.loadMessageStart(flowCode, eventName, context);
-        return new FlowStartChain(this, businessId).pipeline().run(execution);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> new FlowStartChain(this, businessId)
+                .pipeline().run(FlowExecution.loadMessageStart(flowCode, eventName, context)));
     }
 
     /**
@@ -138,13 +141,16 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
         // 而不是落到开始节点的「待提交」——否则补发的件在待办列表里根本筛不出来
         context.setFlowStatus(FlowStatusMachine.mapper().instanceStatus(FlowStatus.WAITING));
         context.setTaskStatus(FlowStatusMachine.mapper().taskStatus(TaskStatus.PASS));
-        FlowExecution execution;
-        try {
-            execution = FlowExecution.loadTimerStart(definitionId, nodeCode, context);
-        } catch (FlowExecution.TimerStartTopologyException ex) {
-            throw new FlowException(ex.getMessage());
-        }
-        return new FlowStartChain(this, businessId).pipeline().run(execution);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> {
+                FlowExecution execution;
+                try {
+                    execution = FlowExecution.loadTimerStart(definitionId, nodeCode, context);
+                } catch (FlowExecution.TimerStartTopologyException ex) {
+                    throw new FlowException(ex.getMessage());
+                }
+                return new FlowStartChain(this, businessId).pipeline().run(execution);
+            });
     }
 
     /**
@@ -169,8 +175,10 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
 
         // 定位匹配的等待记录：实例内 MESSAGE_CATCH / MESSAGE_BOUNDARY 且消息名称相等；
         // 名称匹配但已 RUNNING / CANCELLED / DEAD 的记录不强行覆盖，按契约返回当前实例
-        EventWait target = null;
+        Long targetExecutionId = context == null ? null : context.getExecutionId();
+        List<EventWait> activeMatches = new ArrayList<>();
         boolean seenProcessed = false;
+        Set<Long> matchedExecutions = new HashSet<>();
         for (EventWait wait : FlowEngine.eventWaitService().list(FlowEngine.newEventWait()
             .setInstanceId(instanceId))) {
             boolean typeMatched = EventType.MESSAGE_CATCH.getValue().equals(wait.getEventType())
@@ -178,13 +186,21 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
             if (!typeMatched || !eventName.equals(wait.getEventName())) {
                 continue;
             }
+            if (targetExecutionId != null && !Objects.equals(wait.getExecutionId(), targetExecutionId)) {
+                continue;
+            }
             if (EventCons.STATUS_WAITING.equals(wait.getStatus())
                 || EventCons.STATUS_RETRY.equals(wait.getStatus())) {
-                target = wait;
-                break;
+                activeMatches.add(wait);
+                matchedExecutions.add(wait.getExecutionId());
+            } else {
+                seenProcessed = true;
             }
-            seenProcessed = true;
         }
+        if (targetExecutionId == null && matchedExecutions.size() > 1) {
+            throw new FlowException("实例存在多个活跃子流程作用域等待同一事件，请指定 executionId 触发");
+        }
+        EventWait target = activeMatches.isEmpty() ? null : activeMatches.get(0);
         if (target == null) {
             if (seenProcessed || messageAlreadyCompleted(instance, eventName)) {
                 log.warn("消息等待记录已被处理或不可触发，流程不变 instanceId={} eventName={}"
@@ -250,19 +266,28 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
      */
     @Override
     public boolean throwError(Long instanceId, String errorCode, String errorMessage) {
+        return throwError(instanceId, errorCode, errorMessage, null);
+    }
+
+    @Override
+    public boolean throwError(Long instanceId, String errorCode, String errorMessage, Long executionId) {
         AssertUtil.isNull(instanceId, ExceptionCons.NULL_INSTANCE_ID);
         Instance instance = FlowEngine.insService().getById(instanceId);
         AssertUtil.isNull(instance, ExceptionCons.NOT_FOUNT_INSTANCE);
 
-        EventWait target = FlowEngine.eventWaitService().matchErrorWait(instanceId, null, errorCode);
-        if (target == null) {
-            log.warn("流程错误未被捕获，流程不变 instanceId={} errorCode={} message={}"
-                , instanceId, errorCode, errorMessage);
-            throw new FlowException("[" + (errorCode == null ? "" : errorCode) + "]"
-                + ExceptionCons.EVENT_ERROR_UNCAUGHT
-                + (StringUtils.isEmpty(errorMessage) ? "" : "：" + errorMessage));
+        EventWait target = FlowEngine.eventWaitService().matchErrorWait(instanceId, null, errorCode, executionId);
+        if (target != null) {
+            return FlowEngine.eventWaitService().triggerErrorWait(target, errorCode, errorMessage);
         }
-        return FlowEngine.eventWaitService().triggerErrorWait(target, errorCode, errorMessage);
+        if (executionId != null
+            && SubProcessErrorPropagator.propagate(instance, executionId, errorCode, errorMessage)) {
+            return true;
+        }
+        log.warn("流程错误未被捕获，流程不变 instanceId={} errorCode={} message={}"
+            , instanceId, errorCode, errorMessage);
+        throw new FlowException("[" + (errorCode == null ? "" : errorCode) + "]"
+            + ExceptionCons.EVENT_ERROR_UNCAUGHT
+            + (StringUtils.isEmpty(errorMessage) ? "" : "：" + errorMessage));
     }
 
     /**
@@ -277,15 +302,17 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
     }
 
     /**
-     * 删除流程实例及其等待事件、待办、历史任务和办理人数据。
-     * <p>等待事件随实例一并删除，不留指向已删除实例的等待记录。
+     * 删除流程实例及其等待事件、执行作用域、待办、历史任务和办理人数据。
+     * <p>等待事件与执行作用域（含活跃中的内置子流程作用域）随实例一并删除，
+     * 允许直接删除进行中的实例，不留指向已删除实例的运行数据。
      *
      * @param instanceIds 流程实例主键集合
      * @return 是否删除成功
      */
     @Override
     public boolean remove(List<Long> instanceIds) {
-        return toRemoveTask(instanceIds);
+        return FlowEngine.mutationExecutor().requiredWithDeadlockRetry(
+            FlowMutationExecutor.DEFAULT_MAX_ATTEMPTS, () -> toRemoveTask(instanceIds));
     }
 
     /**
@@ -341,6 +368,9 @@ public class InsServiceImpl extends WarmServiceImpl<FlowInstanceDao<Instance>, I
 
         FlowEngine.taskService().deleteByInsIds(instanceIds);
         FlowEngine.hisTaskService().deleteByInsIds(instanceIds);
+        if (FlowEngine.executionScopeService() != null) {
+            FlowEngine.executionScopeService().deleteByInstanceIds(instanceIds);
+        }
         return FlowEngine.insService().removeByIds(instanceIds);
     }
 

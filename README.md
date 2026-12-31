@@ -120,7 +120,7 @@ cd warm-flow-plus-demo/warm-flow-plus-demo-web && pnpm install && pnpm dev
 ## 组件所需脚本
 
 - 首次导入：先创建数据库，再执行对应数据库的全量脚本，如 [sql/mysql/warm-flow-all.sql](./sql/mysql/warm-flow-all.sql)
-- 版本升级：执行对应数据库的升级脚本，MySQL 升级脚本见 [sql/mysql/v1-upgrade](./sql/mysql/v1-upgrade)
+- 版本升级：执行对应数据库的升级脚本：MySQL 见 [sql/mysql/v1-upgrade](./sql/mysql/v1-upgrade)，Oracle / PostgreSQL / SQL Server 见各自目录下的 `v1-upgrade/`
 
 ## 与Activiti、Flowable对比
 
@@ -178,7 +178,7 @@ warm-flow-plus 作为一个国产的工作流引擎，其设计简洁轻量但�
 | `warm-flow-plus-plugin` | 可插拔扩展，包含 `warm-flow-plus-plugin-modes`（Spring 模式与 SpEL 表达式）、`warm-flow-plus-plugin-json`（JSON 序列化）、`warm-flow-plus-plugin-ui`（设计器与流程图后端） |
 | `warm-flow-plus-ui`     | 流程设计器前端工程（Vue3），独立构建，产物打包进 `warm-flow-plus-plugin-vue3-ui`                                                         |
 | `warm-flow-plus-demo`   | 全栈演示工程（Spring Boot 3.5 + Vue 3），不参与 Maven 反应堆与正式发布                                                                        |
-| `sql`              | MySQL、Oracle、PostgreSQL、SQL Server 的建表脚本，MySQL 另有 `v1-upgrade` 升级脚本                                                       |
+| `sql`              | MySQL、Oracle、PostgreSQL、SQL Server 的建表脚本，各库目录下均提供 `v1-upgrade` 版本升级脚本                                                   |
 
 ## git提交规范
 

@@ -20,6 +20,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.dromara.warm.flow.core.FlowEngine;
 import org.dromara.warm.flow.core.constant.ExceptionCons;
 import org.dromara.warm.flow.core.invoker.FrameInvoker;
+import org.dromara.warm.flow.core.spi.TenantScopeHolder;
 import org.dromara.warm.flow.core.utils.AssertUtil;
 import org.dromara.warm.flow.core.utils.StringUtils;
 import org.dromara.warm.flow.orm.entity.FlowInstance;
@@ -64,7 +65,7 @@ public final class InstanceRowLock {
 
     static void lock(FlowInstanceMapper mapper, Long instanceId) {
         // 条件 UPDATE 在各支持数据库中取得实例行写锁；不依赖 SELECT FOR UPDATE 方言。
-        String tenant = FlowEngine.tenantHandler() == null ? null : FlowEngine.tenantHandler().getTenantId();
+        String tenant = TenantScopeHolder.resolveEffectiveTenantId(FlowEngine.tenantHandler());
         // 引擎租户直接入谓词；框架租户插件和 MP 原生逻辑删除仍由 mapper 叠加。
         int changed = mapper.update(null,
             new LambdaUpdateWrapper<FlowInstance>()

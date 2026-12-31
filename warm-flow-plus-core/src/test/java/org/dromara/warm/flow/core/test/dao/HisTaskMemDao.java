@@ -82,4 +82,15 @@ public class HisTaskMemDao<T extends HisTask> extends InMemoryDao<T> implements 
                 .map(this::copyOf)
                 .collect(Collectors.toList());
     }
+
+    @Override
+    public List<T> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        log.add(name() + ".selectByScope[instanceId=" + instanceId + ",executionId=" + executionId + ",nodeCodes=" + nodeCodes + "]");
+        return store.values().stream()
+            .filter(h -> Objects.equals(h.getInstanceId(), instanceId)
+                && Objects.equals(h.getExecutionId(), executionId)
+                && (nodeCodes == null || nodeCodes.isEmpty() || nodeCodes.contains(h.getNodeCode())))
+            .map(this::copyOf)
+            .collect(Collectors.toList());
+    }
 }

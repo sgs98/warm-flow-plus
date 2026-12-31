@@ -33,7 +33,7 @@ class InstanceRowLockJdbcTest {
         org.dromara.warm.flow.core.FlowEngine.setNewIns(org.dromara.warm.flow.orm.entity.FlowInstance::new);
         org.dromara.warm.flow.core.FlowEngine.setFlowConfig(new org.dromara.warm.flow.core.config.WarmFlow());
         org.dromara.warm.flow.core.invoker.FrameInvoker.setBeanFunction(type -> null);
-        org.dromara.warm.flow.core.FlowEngine.initTenantHandler(null);
+        org.dromara.warm.flow.core.FlowEngine.initTenantHandler();
         Configuration cfg = new Configuration();
         cfg.setEnvironment(new Environment("test", new JdbcTransactionFactory(), ds));
         try (var input = Resources.getResourceAsStream("warm/flow/FlowInstanceMapper.xml")) {

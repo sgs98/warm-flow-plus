@@ -4,11 +4,12 @@ import {setCommonStyle} from "@/components/design/common/js/tool";
 export class BaseNodeModel extends HtmlNodeModel {
 
   setAttributes() {
-    this.width = 260;
-    this.height = 76;
+    // 布局层会为内置子流程容器写入包住内部节点的尺寸，普通节点保持 260×76。
+    this.width = Number(this.properties.width) || 260;
+    this.height = Number(this.properties.height) || 76;
     this.radius = 14;
-    this.properties.width = 260;
-    this.properties.height = 76;
+    this.properties.width = this.width;
+    this.properties.height = this.height;
     this.inputData = this.text.value
 
   }

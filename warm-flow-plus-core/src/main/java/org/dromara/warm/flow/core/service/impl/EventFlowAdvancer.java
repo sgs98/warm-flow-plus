@@ -45,15 +45,10 @@ final class EventFlowAdvancer {
      */
     static PreparedEventArrival prepareFromEvent(FlowExecution execution, Node eventNode, Node interruptedNode) {
         Instance instance = execution.instance;
-        PathWayData pathWayData = new PathWayData()
-            .setInsId(instance.getId())
-            .setDefId(eventNode.getDefinitionId())
-            .setSkipType(SkipType.PASS.getKey())
-            .setDefJson(instance.getDefJson());
-        List<Node> nextNodes = FlowEngine.nodeService().getNextNodeList(eventNode, null
-            , SkipType.PASS.getKey(), execution.intent.getVariables(), pathWayData
-            , execution.loadCombineNoDef());
-        pathWayData.getTargetNodes().addAll(nextNodes);
+        PathWayData pathWayData = new FlowPathResolver().resolve(instance, execution.executionId(), eventNode
+            , execution.intent, SkipType.PASS.getKey(), execution.loadCombineNoDef(), List.of(), null);
+        pathWayData.setDefId(eventNode.getDefinitionId()).setDefJson(instance.getDefJson());
+        List<Node> nextNodes = pathWayData.getTargetNodes();
         if (interruptedNode != null) {
             pathWayData.getPathWayNodes().add(interruptedNode);
         }
@@ -76,6 +71,7 @@ final class EventFlowAdvancer {
         instance.setDefJson(prepared.defJson());
         List<Task> addTasks = arrivalPlan.tasks();
         EventArrivalDispatcher.commit(arrivalPlan);
+        EventArrivalDispatcher.discardTasksInInactiveScopes(addTasks, nextNodes);
 
         // 办理人变量替换
         ExpressionUtil.evalVariable(addTasks, execution.intent.getVariables()
@@ -88,6 +84,7 @@ final class EventFlowAdvancer {
         List<org.dromara.warm.flow.core.entity.User> users =
             FlowEngine.userService().taskAddUsers(addTasks);
         // 更新实例位置 / 状态 / 变量；后继含固定 END 时随 setInsFinishInfo 收口实例
+        execution.refreshPositionAfterJoin(interruptedNode == null ? eventNode.getNodeCode() : interruptedNode.getNodeCode(), addTasks);
         FlowEngine.taskService().setInsFinishInfo(instance, addTasks, execution.intent.getVariables());
         // 终止结束事件：intent 里带的是「实例终止码」，而 setInsFinishInfo 只能按落点推导出「已完成」。
         // 这里按意图回写，避免靠「任务码 == 实例码」的数值比较来识别终止——两个维度独立编号后允许同号
@@ -101,6 +98,7 @@ final class EventFlowAdvancer {
             // 到达节点：按 node_config.copy 自动抄送
             CopyAdvancer.copyOnArrival(addTasks, execution.instance, execution.intent);
         }
+        EmbeddedSubProcessPropagator.firePendingContainerStarts(execution);
 
         // 服务任务自动推进（事件出口直连服务任务时）
         if (StreamUtils.filter(addTasks, task -> NodeType.isService(task.getNodeType())).size() > 0) {

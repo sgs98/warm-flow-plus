@@ -6,6 +6,7 @@ class StartModel extends CircleNodeModel {
   initNodeData(data) {
     super.initNodeData(data);
     this.r = 25
+    this.resizable = false
   }
 
   getNodeStyle() {

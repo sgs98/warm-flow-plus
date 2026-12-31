@@ -29,7 +29,7 @@ public class WarmFlowPostInitTableInfoHandler implements PostInitTableInfoHandle
 
     private static final List<String> FLOW_TABLES = Arrays.asList("flow_definition", "flow_node",
         "flow_skip", "flow_instance", "flow_task", "flow_his_task", "flow_user", "flow_event_wait",
-        "flow_form");
+        "flow_form", "flow_execution", "flow_definition_reference");
 
     private final boolean logicDelete;
 

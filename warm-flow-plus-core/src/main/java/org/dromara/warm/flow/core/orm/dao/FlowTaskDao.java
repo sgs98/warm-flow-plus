@@ -48,4 +48,20 @@ public interface FlowTaskDao<T extends Task> extends WarmDao<T> {
      * @return 待办任务列表
      */
     List<T> getByInsIdAndNodeCodes(Long instanceId, List<String> nodeCodes);
+
+    /**
+     * 按流程实例、执行作用域与节点编码集合查询待办任务（作用域严格隔离）。
+     * <p>
+     * {@code executionId == null} 时严格匹配 {@code execution_id IS NULL}（隐式根兼容模式）；
+     * {@code executionId != null} 时严格匹配 {@code execution_id = executionId}，绝不混用两个作用域。
+     * {@code nodeCodes} 为空集合或 {@code null} 时查询该实例该作用域下的全部待办任务。
+     *
+     * @param instanceId  流程实例 ID
+     * @param executionId 执行作用域 ID（可为 {@code null}）
+     * @param nodeCodes   节点编码集合（可为 {@code null} 表示不限节点）
+     * @return 匹配的待办任务列表
+     */
+    default List<T> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        throw new UnsupportedOperationException("当前 FlowTaskDao 未实现按执行作用域查询待办");
+    }
 }

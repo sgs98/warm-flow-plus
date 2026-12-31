@@ -99,6 +99,21 @@ public class ListenerVariable {
      */
     private WorkflowContext context;
 
+    /**
+     * 当前监听器所属执行作用域 ID；legacy 隐式根流程为空。
+     */
+    private Long executionId;
+
+    /**
+     * 内置子流程监听来源，取值见 {@link Listener} 的 {@code SUB_PROCESS_*} 常量。
+     */
+    private String subProcessSource;
+
+    /**
+     * 当前监听器触发对应的执行尝试序号（首次为 1，事件租约重试按重试次数递增）。
+     */
+    private Integer attempt;
+
 
     /**
      * 创建空监听器变量。
@@ -306,6 +321,39 @@ public class ListenerVariable {
         return this;
     }
 
+    /**
+     * 设置当前监听器所属执行作用域 ID。
+     *
+     * @param executionId 执行作用域 ID
+     * @return 当前监听器变量
+     */
+    public ListenerVariable setExecutionId(Long executionId) {
+        this.executionId = executionId;
+        return this;
+    }
+
+    /**
+     * 设置内置子流程监听来源。
+     *
+     * @param subProcessSource 子流程来源常量
+     * @return 当前监听器变量
+     */
+    public ListenerVariable setSubProcessSource(String subProcessSource) {
+        this.subProcessSource = subProcessSource;
+        return this;
+    }
+
+    /**
+     * 设置当前监听器执行尝试序号。
+     *
+     * @param attempt 尝试序号
+     * @return 当前监听器变量
+     */
+    public ListenerVariable setAttempt(Integer attempt) {
+        this.attempt = attempt;
+        return this;
+    }
+
 
     @Override
     public String toString() {
@@ -319,6 +367,9 @@ public class ListenerVariable {
             ", variable=" + variable +
             ", eventType='" + eventType + '\'' +
             ", context=" + context +
+            ", executionId=" + executionId +
+            ", subProcessSource='" + subProcessSource + '\'' +
+            ", attempt=" + attempt +
             '}';
     }
 }

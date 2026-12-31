@@ -21,12 +21,17 @@ import org.dromara.warm.flow.core.dto.FlowCombine;
 import org.dromara.warm.flow.core.dto.PathWayData;
 import org.dromara.warm.flow.core.entity.*;
 import org.dromara.warm.flow.core.enums.*;
+import org.dromara.warm.flow.core.service.subprocess.EmbeddedSubProcessConfig;
 import org.dromara.warm.flow.core.spi.ListenerVariable;
+import org.dromara.warm.flow.core.timer.EventWaitProcessor;
 import org.dromara.warm.flow.core.utils.*;
 import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.Objects;
 import java.util.List;
 import java.util.Map;
 
@@ -66,6 +71,11 @@ final class FlowExecution {
     final Node nowNode;
 
     /**
+     * 当前操作所属执行作用域 ID；{@code null} 表示 legacy 隐式根（{@code execution_id IS NULL}）。
+     */
+    Long executionId;
+
+    /**
      * 调用方意图，引擎编排原则上不写（既有兼容写回见加载与合并方法）；读取路径（load）为 null。
      */
     final WorkflowContext intent;
@@ -79,6 +89,16 @@ final class FlowExecution {
      * 办理人全集缓存，经 {@link #loadTaskUsers()} 懒加载。
      */
     private List<User> taskUsers;
+
+    /**
+     * 当前办理链尚未执行的子流程恢复分支（需在当前任务归档、续办任务落库之后推进）。
+     */
+    private final List<ResumedBranch> resumedBranches = new ArrayList<>();
+
+    /**
+     * 已创建但待实例 / owner task 落库后再触发 start 监听器的内置子流程容器。
+     */
+    private final List<PendingContainerStart> pendingContainerStarts = new ArrayList<>();
 
     /**
      * 加载任务执行需要的实例、定义和当前节点，并统一校验可执行状态。
@@ -97,6 +117,10 @@ final class FlowExecution {
         FlowStatusMachine.checkGuards(op, definition, instance);
         Node nowNode = FlowEngine.nodeService().getByDefIdAndNodeCode(task.getDefinitionId(), task.getNodeCode());
         AssertUtil.isNull(nowNode, ExceptionCons.LOST_CUR_NODE);
+        // 容器占位任务只能由子流程收口，不能作为人工任务办理或调整办理人。
+        if (op == FlowOp.EXECUTE || op == FlowOp.UPDATE_HANDLERS) {
+            AssertUtil.isTrue(EmbeddedSubProcessConfig.isDeclared(nowNode), "子流程容器占位任务不能直接办理或调整办理人");
+        }
         return new FlowExecution(task, instance, definition, nowNode, intent);
     }
 
@@ -138,7 +162,8 @@ final class FlowExecution {
         AssertUtil.isNull(definition, ExceptionCons.NOT_FOUNT_DEF);
         FlowCombine combine = FlowEngine.defService().getFlowCombine(definition);
         // 获取开始节点
-        Node startNode = StreamUtils.filterOne(combine.getAllNodes(), node -> NodeType.isStart(node.getNodeType()));
+        Node startNode = StreamUtils.filterOne(combine.getAllNodes()
+            , node -> NodeType.isStart(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode()));
         AssertUtil.isNull(startNode, ExceptionCons.LOST_START_NODE);
         // 判断流程定义是否激活状态
         AssertUtil.isTrue(definition.getActivityStatus().equals(ActivityStatus.SUSPENDED.getKey())
@@ -171,7 +196,8 @@ final class FlowExecution {
             throw new TimerStartTopologyException(ExceptionCons.NOT_FOUNT_DEF);
         }
         FlowCombine combine = FlowEngine.defService().getFlowCombine(definition);
-        Node startNode = StreamUtils.filterOne(combine.getAllNodes(), node -> NodeType.isStart(node.getNodeType()));
+        Node startNode = StreamUtils.filterOne(combine.getAllNodes()
+            , node -> NodeType.isStart(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode()));
         if (startNode == null) {
             throw new TimerStartTopologyException(ExceptionCons.LOST_START_NODE);
         }
@@ -215,7 +241,8 @@ final class FlowExecution {
         Definition definition = FlowEngine.defService().getPublishByFlowCode(flowCode);
         AssertUtil.isNull(definition, ExceptionCons.NOT_FOUNT_DEF);
         FlowCombine combine = FlowEngine.defService().getFlowCombine(definition);
-        Node startNode = StreamUtils.filterOne(combine.getAllNodes(), node -> NodeType.isStart(node.getNodeType()));
+        Node startNode = StreamUtils.filterOne(combine.getAllNodes()
+            , node -> NodeType.isStart(node.getNodeType()) && StringUtils.isEmpty(node.getScopeNodeCode()));
         AssertUtil.isNull(startNode, ExceptionCons.LOST_START_NODE);
         Node eventNode = eventStartSuccessor(startNode, combine, null, EventType.MESSAGE_START.getValue());
         AssertUtil.isTrue(!eventName.equals(eventNode.getEventName()), ExceptionCons.NOT_FOUND_MESSAGE_EVENT);
@@ -257,6 +284,10 @@ final class FlowExecution {
      * @return 执行作用域，当前节点为事件节点
      */
     static FlowExecution loadForEvent(Instance instance, String nodeCode, WorkflowContext intent) {
+        return loadForEvent(instance, nodeCode, intent, null);
+    }
+
+    static FlowExecution loadForEvent(Instance instance, String nodeCode, WorkflowContext intent, Long executionId) {
         Definition definition = FlowEngine.defService().getById(instance.getDefinitionId());
         AssertUtil.isNull(definition, ExceptionCons.NOT_FOUNT_DEF);
         FlowCombine combine = FlowEngine.defService().getFlowCombineNoDef(definition.getId());
@@ -264,6 +295,7 @@ final class FlowExecution {
             , node -> node.getNodeCode().equals(nodeCode));
         AssertUtil.isNull(eventNode, ExceptionCons.LOST_CUR_NODE);
         FlowExecution execution = new FlowExecution(null, instance, definition, eventNode, intent);
+        execution.setExecutionId(executionId);
         execution.combine = combine;
         return execution;
     }
@@ -284,6 +316,94 @@ final class FlowExecution {
         this.definition = definition;
         this.nowNode = nowNode;
         this.intent = intent;
+        this.executionId = task == null ? null : task.getExecutionId();
+    }
+
+    Long executionId() {
+        return executionId;
+    }
+
+    void setExecutionId(Long executionId) {
+        this.executionId = executionId;
+        if (task != null) {
+            task.setExecutionId(executionId);
+        }
+    }
+
+    /**
+     * 复制当前执行聚合视图并切换到指定作用域 ID，不修改原任务对象的 executionId。
+     *
+     * @param scopeId 目标执行作用域 ID
+     * @return 切换作用域后的执行聚合
+     */
+    FlowExecution withScope(Long scopeId) {
+        FlowExecution scoped = new FlowExecution(task, instance, definition, nowNode, intent);
+        scoped.combine = combine;
+        scoped.taskUsers = taskUsers;
+        scoped.executionId = scopeId;
+        return scoped;
+    }
+
+    /**
+     * 记录一条待当前任务归档后推进的子流程恢复分支。
+     *
+     * @param executionId 父作用域 ID
+     * @param nextNodes   父作用域目标节点
+     * @param tasks       已创建的父作用域待办
+     */
+    void addResumedBranch(Long executionId, List<Node> nextNodes, List<Task> tasks) {
+        resumedBranches.add(new ResumedBranch(executionId, nextNodes, tasks));
+    }
+
+    /**
+     * 取出并清空待推进的子流程恢复分支。
+     *
+     * @return 待推进分支列表
+     */
+    List<ResumedBranch> drainResumedBranches() {
+        if (resumedBranches.isEmpty()) {
+            return List.of();
+        }
+        List<ResumedBranch> branches = new ArrayList<>(resumedBranches);
+        resumedBranches.clear();
+        return branches;
+    }
+
+    /**
+     * 记录一个待落库后触发容器 start 监听器的内置子流程进入事件。
+     *
+     * @param container   容器节点
+     * @param ownerTask   容器等待任务
+     * @param executionId 新建 EMBEDDED 执行作用域 ID
+     */
+    void addPendingContainerStart(Node container, Task ownerTask, Long executionId) {
+        pendingContainerStarts.add(new PendingContainerStart(container, ownerTask, executionId));
+    }
+
+    /**
+     * 取出并清空待触发容器 start 监听器的进入事件。
+     *
+     * @return 待触发事件列表
+     */
+    List<PendingContainerStart> drainPendingContainerStarts() {
+        if (pendingContainerStarts.isEmpty()) {
+            return List.of();
+        }
+        List<PendingContainerStart> starts = new ArrayList<>(pendingContainerStarts);
+        pendingContainerStarts.clear();
+        return starts;
+    }
+
+    /**
+     * 子流程恢复分支：父作用域、目标节点与已落库待办。
+     */
+    record ResumedBranch(Long executionId, List<Node> nextNodes, List<Task> tasks) {
+    }
+
+    /**
+     * 待触发 start 监听器的容器进入事件。
+     */
+    record PendingContainerStart(Node container, Task ownerTask, Long executionId) {
     }
 
     /**
@@ -309,6 +429,35 @@ final class FlowExecution {
             combine = FlowEngine.defService().getFlowCombineNoDef(definition.getId());
         }
         return combine;
+    }
+
+    /**
+     * 汇聚吸收当前分支时没有新增待办。仅在摘要指向刚结束的节点时重新选取位置，
+     * 不把剩余任务当作新到达，也不改变实例状态、变量和办理人。
+     */
+    void refreshPositionAfterJoin(String completedCode, List<Task> newTasks) {
+        // 内部 END 也是目标节点，但父级汇聚仍在等待时不会产生新任务。
+        if (CollUtil.isNotEmpty(newTasks) || !Objects.equals(instance.getNodeCode(), completedCode)) {
+            return;
+        }
+        Map<String, Node> nodes = StreamUtils.toMap(loadCombineNoDef().getAllNodes(), Node::getNodeCode, n -> n);
+        // 沿用新增待办的最大主键规则，排除仅用于跟踪子流程生命周期的容器任务。
+        Task remaining = FlowEngine.taskService().getByInsId(instance.getId()).stream()
+            .filter(t -> nodes.containsKey(t.getNodeCode()) && !EmbeddedSubProcessConfig.isDeclared(nodes.get(t.getNodeCode())))
+            .max(Comparator.comparing(Task::getId)).orElse(null);
+        if (remaining != null) {
+            instance.setNodeCode(remaining.getNodeCode()).setNodeName(remaining.getNodeName())
+                .setNodeType(remaining.getNodeType());
+            return;
+        }
+        // 捕获事件没有人工待办；正在消费的等待在事务末尾才完成，不能再次选中。
+        Long currentWaitId = EventWaitProcessor.currentWaitId();
+        FlowEngine.eventWaitService().list(FlowEngine.newEventWait().setInstanceId(instance.getId())).stream()
+            .filter(w -> EventType.isCatch(w.getEventType()) && ScopeActivityRepository.activeWaitStatus(w.getStatus()))
+            .filter(w -> !Objects.equals(w.getId(), currentWaitId))
+            .max(Comparator.comparing(EventWait::getId))
+            .map(w -> nodes.get(w.getNodeCode()))
+            .ifPresent(n -> instance.setNodeCode(n.getNodeCode()).setNodeName(n.getNodeName()).setNodeType(n.getNodeType()));
     }
 
     /**
@@ -376,7 +525,8 @@ final class FlowExecution {
      * @return 监听器变量
      */
     ListenerVariable rawListener(Task task, Node node) {
-        return new ListenerVariable(definition, instance, node, intent.getVariables(), task);
+        return new ListenerVariable(definition, instance, node, intent.getVariables(), task)
+            .setExecutionId(executionId).setAttempt(EventWaitProcessor.currentAttempt());
     }
 
     /**
@@ -402,6 +552,7 @@ final class FlowExecution {
      */
     ListenerVariable contextListener(Task task, Node node, List<Node> nextNodes, List<Task> nextTasks) {
         return new ListenerVariable(definition, instance, node, intent.getVariables(), task
-            , nextNodes, nextTasks).setContext(intent);
+            , nextNodes, nextTasks).setContext(intent).setExecutionId(executionId)
+            .setAttempt(EventWaitProcessor.currentAttempt());
     }
 }

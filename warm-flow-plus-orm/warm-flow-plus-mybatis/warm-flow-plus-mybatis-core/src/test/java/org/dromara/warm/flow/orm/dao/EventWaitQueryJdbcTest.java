@@ -65,7 +65,9 @@ class EventWaitQueryJdbcTest {
         + " repeat_count int, max_repeat_count int, status varchar(40), retry_count int,"
         + " max_retry_count int, retry_at timestamp, lock_owner varchar(64), lock_until timestamp,"
         + " version int, payload varchar(4000), last_error varchar(2000),"
-        + " create_time timestamp, update_time timestamp)";
+        + " create_time timestamp, update_time timestamp,"
+        + " execution_id bigint, wait_kind varchar(20) default 'EVENT', business_phase varchar(30),"
+        + " result_type varchar(20), related_instance_id bigint, result_data varchar(4000))";
 
     private static DataSource dataSource;
     private static SqlSession session;

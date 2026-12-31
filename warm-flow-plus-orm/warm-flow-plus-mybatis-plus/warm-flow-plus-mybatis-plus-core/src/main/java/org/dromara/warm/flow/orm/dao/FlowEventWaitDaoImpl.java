@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.config.WarmFlow;
 import org.dromara.warm.flow.core.constant.EventCons;
 import org.dromara.warm.flow.core.dto.EventWaitQuery;
 import org.dromara.warm.flow.core.entity.EventWait;
@@ -28,6 +29,9 @@ import java.util.List;
  * @author may
  */
 public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements FlowEventWaitDao<FlowEventWait> {
+
+    private static final String EVENT_KIND_SQL = "(wait_kind is null or wait_kind = 'EVENT')";
+
     @Override
     public FlowEventWaitMapper getMapper() {
         return FrameInvoker.getBean(FlowEventWaitMapper.class);
@@ -40,33 +44,40 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
 
     @Override
     public List<EventWait> selectWaitingDue(Date now, Date cursorAt, Long cursorId, int limit) {
+        String delFlag = logicDeleteValue();
         LambdaQueryWrapper<FlowEventWait> wrapper = new LambdaQueryWrapper<FlowEventWait>()
             .eq(FlowEventWait::getStatus, EventCons.STATUS_WAITING)
             .isNotNull(FlowEventWait::getNextTriggerAt)
             .le(FlowEventWait::getNextTriggerAt, now)
+            .apply(EVENT_KIND_SQL)
+            .eq(StringUtils.isNotEmpty(delFlag), FlowEventWait::getDelFlag, delFlag)
             .orderByAsc(FlowEventWait::getNextTriggerAt)
             .orderByAsc(FlowEventWait::getId)
             .last(limitSql(limit));
         applyCursor(wrapper, cursorAt, cursorId, true);
-        return asEventWaits(getMapper().selectList(wrapper));
+        return asEventWaits(getMapper().selectListIgnoreTenant(wrapper));
     }
 
     @Override
     public List<EventWait> selectRetryDue(Date now, Date cursorAt, Long cursorId, int limit) {
+        String delFlag = logicDeleteValue();
         LambdaQueryWrapper<FlowEventWait> wrapper = new LambdaQueryWrapper<FlowEventWait>()
             .eq(FlowEventWait::getStatus, EventCons.STATUS_RETRY)
             .isNotNull(FlowEventWait::getRetryAt)
             .le(FlowEventWait::getRetryAt, now)
+            .apply(EVENT_KIND_SQL)
+            .eq(StringUtils.isNotEmpty(delFlag), FlowEventWait::getDelFlag, delFlag)
             .orderByAsc(FlowEventWait::getRetryAt)
             .orderByAsc(FlowEventWait::getId)
             .last(limitSql(limit));
         applyCursor(wrapper, cursorAt, cursorId, false);
-        return asEventWaits(getMapper().selectList(wrapper));
+        return asEventWaits(getMapper().selectListIgnoreTenant(wrapper));
     }
 
     @Override
     public boolean claim(Long id, Integer version, String workerId, Date now, Date lockUntil) {
         LambdaUpdateWrapper<FlowEventWait> wrapper = dueCondition(id, version)
+            .apply(EVENT_KIND_SQL)
             .set(FlowEventWait::getStatus, EventCons.STATUS_RUNNING)
             .set(FlowEventWait::getLockOwner, workerId)
             .set(FlowEventWait::getLockUntil, lockUntil)
@@ -91,13 +102,21 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
 
     @Override
     public List<EventWait> selectExpired(Date now, int limit) {
+        String delFlag = logicDeleteValue();
         LambdaQueryWrapper<FlowEventWait> wrapper = new LambdaQueryWrapper<FlowEventWait>()
             .eq(FlowEventWait::getStatus, EventCons.STATUS_RUNNING)
             .isNotNull(FlowEventWait::getLockUntil)
             .lt(FlowEventWait::getLockUntil, now)
+            .apply(EVENT_KIND_SQL)
+            .eq(StringUtils.isNotEmpty(delFlag), FlowEventWait::getDelFlag, delFlag)
             .orderByAsc(FlowEventWait::getId)
             .last(limitSql(limit));
-        return asEventWaits(getMapper().selectList(wrapper));
+        return asEventWaits(getMapper().selectListIgnoreTenant(wrapper));
+    }
+
+    private static String logicDeleteValue() {
+        WarmFlow config = FlowEngine.getFlowConfig();
+        return config != null && config.isLogicDelete() ? config.getLogicNotDeleteValue() : null;
     }
 
     @Override
@@ -210,6 +229,7 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
     @Override
     public boolean claimMessage(Long id, Integer version, String workerId, Date now, Date lockUntil) {
         LambdaUpdateWrapper<FlowEventWait> wrapper = dueCondition(id, version)
+            .apply(EVENT_KIND_SQL)
             .in(FlowEventWait::getStatus, EventCons.STATUS_WAITING, EventCons.STATUS_RETRY)
             .set(FlowEventWait::getStatus, EventCons.STATUS_RUNNING)
             .set(FlowEventWait::getLockOwner, workerId)
@@ -223,6 +243,7 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
     public boolean claimMessageWithPayload(Long id, Integer version, String workerId, Date now,
         Date lockUntil, String payload) {
         LambdaUpdateWrapper<FlowEventWait> wrapper = dueCondition(id, version)
+            .apply(EVENT_KIND_SQL)
             .in(FlowEventWait::getStatus, EventCons.STATUS_WAITING, EventCons.STATUS_RETRY)
             .set(FlowEventWait::getStatus, EventCons.STATUS_RUNNING)
             .set(payload != null, FlowEventWait::getPayload, payload)
@@ -269,6 +290,45 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
         return getMapper().update(null, wrapper);
     }
 
+
+
+
+    @Override
+    public List<EventWait> selectByScope(Long instanceId, Long executionId, String waitKind) {
+        LambdaQueryWrapper<FlowEventWait> wrapper = new LambdaQueryWrapper<FlowEventWait>()
+            .eq(FlowEventWait::getInstanceId, instanceId);
+        if (executionId == null) {
+            wrapper.isNull(FlowEventWait::getExecutionId);
+        } else {
+            wrapper.eq(FlowEventWait::getExecutionId, executionId);
+        }
+        if (StringUtils.isNotEmpty(waitKind)) {
+            if (EventCons.WAIT_KIND_EVENT.equals(waitKind)) {
+                wrapper.apply(EVENT_KIND_SQL);
+            } else {
+                wrapper.eq(FlowEventWait::getWaitKind, waitKind);
+            }
+        }
+        wrapper.orderByAsc(FlowEventWait::getId);
+        return asEventWaits(getMapper().selectList(wrapper));
+    }
+
+
+    @Override
+    public int cancelByExecutionId(Long instanceId, Long executionId, Date now, Long excludedWaitId) {
+        LambdaUpdateWrapper<FlowEventWait> wrapper = cancelAnyUpdate(now)
+            .eq(FlowEventWait::getInstanceId, instanceId);
+        if (executionId == null) {
+            wrapper.isNull(FlowEventWait::getExecutionId);
+        } else {
+            wrapper.eq(FlowEventWait::getExecutionId, executionId);
+        }
+        if (excludedWaitId != null) {
+            wrapper.ne(FlowEventWait::getId, excludedWaitId);
+        }
+        return getMapper().update(null, wrapper);
+    }
+
     @Override
     public Page<EventWait> selectPageByQuery(EventWaitQuery query, Page<EventWait> page) {
         long total = getMapper().selectCount(conditionWrapper(query));
@@ -308,6 +368,7 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
     private QueryWrapper<FlowEventWait> conditionWrapper(EventWaitQuery query) {
         EventWaitQuery condition = ObjectUtil.isNull(query) ? new EventWaitQuery() : query;
         QueryWrapper<FlowEventWait> wrapper = new QueryWrapper<>();
+        wrapper.apply(EVENT_KIND_SQL);
         wrapper.in(CollUtil.isNotEmpty(condition.resolveDefinitionIds()), "definition_id"
             , condition.resolveDefinitionIds());
         wrapper.in(CollUtil.isNotEmpty(condition.resolveInstanceIds()), "instance_id"
@@ -365,6 +426,13 @@ public class FlowEventWaitDaoImpl extends WarmDaoImpl<FlowEventWait> implements 
      * （范围条件由调用方追加，del_flag 由 @TableLogic 统一附加）。
      */
     private LambdaUpdateWrapper<FlowEventWait> cancelUpdate(Date now) {
+        return cancelAnyUpdate(now).apply(EVENT_KIND_SQL);
+    }
+
+    /**
+     * 范围取消的更新体（不限制等待分类）：WAITING / RETRY / RUNNING 置 CANCELLED、递增版本号并清空租约。
+     */
+    private LambdaUpdateWrapper<FlowEventWait> cancelAnyUpdate(Date now) {
         return new LambdaUpdateWrapper<FlowEventWait>()
             .in(FlowEventWait::getStatus, EventCons.STATUS_WAITING, EventCons.STATUS_RETRY,
                 EventCons.STATUS_RUNNING)

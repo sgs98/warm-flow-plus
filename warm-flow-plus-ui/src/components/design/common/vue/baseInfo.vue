@@ -74,6 +74,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import formSection from "./formSection";
+import { mergeDefConfig } from "@/components/design/common/js/subProcess.js";
 
 const { proxy } = getCurrentInstance();
 
@@ -274,9 +275,13 @@ function readAutoPass(json) {
   }
 }
 
-/** 组装流程定义配置 JSON：无论开关与否都显式写出 autoPass，定义配置声明后即优先生效 */
+/** 组装流程定义配置 JSON：以最新 logicJson.defConfig 为基准合并保留 autoPass 等未知键
+ * （如 subProcessLayouts），避免保存时覆盖画布侧最新写入的配置 */
 function buildDefConfig() {
-  return JSON.stringify({ [AUTO_PASS_KEY]: form.value.autoPass === true });
+  const latest = props.logicJson && props.logicJson.defConfig !== undefined && props.logicJson.defConfig !== null
+    ? props.logicJson.defConfig
+    : form.value.defConfig;
+  return mergeDefConfig(latest, { [AUTO_PASS_KEY]: form.value.autoPass === true });
 }
 
 // 表单必填校验：失败时展开所有分区，确保红字对用户可见（分区可能处于收起状态）

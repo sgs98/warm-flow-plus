@@ -16,14 +16,18 @@
 package org.dromara.warm.flow.core.service.impl;
 
 import org.dromara.warm.flow.core.FlowEngine;
+import org.dromara.warm.flow.core.capability.FlowCapabilityRegistry;
 import org.dromara.warm.flow.core.dto.PathWayData;
 import org.dromara.warm.flow.core.entity.*;
 import org.dromara.warm.flow.core.enums.ActivityStatus;
 import org.dromara.warm.flow.core.enums.FlowStatus;
 import org.dromara.warm.flow.core.enums.SkipType;
+import org.dromara.warm.flow.core.exception.FlowException;
 import org.dromara.warm.flow.core.utils.CollUtil;
 import org.dromara.warm.flow.core.utils.ExpressionUtil;
+import org.dromara.warm.flow.core.utils.FlowConfigUtil;
 import org.dromara.warm.flow.core.utils.ListenerUtil;
+import org.dromara.warm.flow.core.utils.StreamUtils;
 import org.dromara.warm.flow.core.utils.StringUtils;
 import org.dromara.warm.flow.core.utils.VariableUtil;
 import org.dromara.warm.flow.core.workflow.context.WorkflowContext;
@@ -122,6 +126,11 @@ final class FlowStartChain {
      * @return 空表示继续执行后续步骤
      */
     private Optional<Instance> startListener(FlowExecution execution) {
+        // 已发布定义可能在不同宿主发起，不能等到进入容器才发现缺少运行能力。
+        if (!FlowCapabilityRegistry.isSubProcessReady()
+            && execution.loadCombine().getAllNodes().stream().anyMatch(FlowConfigUtil::isSubProcessNode)) {
+            FlowCapabilityRegistry.requireSubProcessReady();
+        }
         // 执行开始监听器（实例尚不存在，监听器变量中实例为 null）
         ListenerUtil.executeStart(execution.contextListener(null, execution.nowNode));
         return Optional.empty();
@@ -154,12 +163,22 @@ final class FlowStartChain {
         // 设置流程实例对象（创建后回填作用域：此后 assignment/endCreate 监听器可见）
         instance = setStartInstance(nextNodes.get(0), execution.intent);
         execution.instance = instance;
+        if (FlowCapabilityRegistry.isSubProcessReady()) {
+            ExecutionScope root = new ExecutionScopeCoordinator().createRoot(instance.getId(),
+                instance.getTenantId(), new Date());
+            execution.setExecutionId(root.getId());
+            if (nextNodes.size() > 1
+                && !new ExecutionScopeCoordinator().split(root.getId(), nextNodes.size())) {
+                throw new FlowException("执行作用域活动计数更新失败: " + root.getId());
+            }
+        }
         // 先建立内存中的启动图快照，递归事件出口才能在实例落库前继续合并路径元数据。
         pathWayData.getTargetNodes().addAll(nextNodes);
         instance.setDefJson(FlowEngine.chartService().startMetadata(pathWayData));
 
         // 设置历史任务
         hisTask = setHisTask(nextNodes, execution.intent, execution.nowNode, instance.getId());
+        hisTask.setExecutionId(execution.executionId());
         return Optional.empty();
     }
 
@@ -191,6 +210,11 @@ final class FlowStartChain {
      */
     private Optional<Instance> metadataAndAssignment(FlowExecution execution) {
         EventArrivalDispatcher.commit(arrivalPlan);
+        EventArrivalDispatcher.discardTasksInInactiveScopes(addTasks, nextNodes);
+        if (hisTask != null) {
+            hisTask.setTargetNodeCode(StreamUtils.join(nextNodes, Node::getNodeCode));
+            hisTask.setTargetNodeName(StreamUtils.join(nextNodes, Node::getNodeName));
+        }
         // 执行分派监听器
         ListenerUtil.executeAssignment(execution.contextListener(null, execution.nowNode, nextNodes, addTasks));
         return Optional.empty();
@@ -210,6 +234,7 @@ final class FlowStartChain {
         } else {
             saveFlowInfo(instance, addTasks, hisTask, execution.intent);
         }
+        EmbeddedSubProcessPropagator.firePendingContainerStarts(execution);
 
         // 执行完成和创建监听器
         ListenerUtil.endCreateListener(execution.contextListener(null, execution.nowNode, nextNodes, addTasks));

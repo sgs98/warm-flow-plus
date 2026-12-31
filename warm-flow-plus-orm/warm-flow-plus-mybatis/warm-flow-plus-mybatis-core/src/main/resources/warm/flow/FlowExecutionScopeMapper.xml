@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+    PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.dromara.warm.flow.orm.mapper.FlowExecutionScopeMapper">
+
+    <resultMap type="org.dromara.warm.flow.orm.entity.FlowExecutionScope" id="FlowExecutionScopeResult">
+        <result property="id" column="id"/>
+        <result property="instanceId" column="instance_id"/>
+        <result property="parentExecutionId" column="parent_execution_id"/>
+        <result property="ownerTaskId" column="owner_task_id"/>
+        <result property="nodeCode" column="node_code"/>
+        <result property="executionType" column="execution_type"/>
+        <result property="status" column="status"/>
+        <result property="activeCount" column="active_count"/>
+        <result property="version" column="version"/>
+        <result property="createTime" column="create_time"/>
+        <result property="updateTime" column="update_time"/>
+        <result property="delFlag" column="del_flag"/>
+        <result property="tenantId" column="tenant_id"/>
+    </resultMap>
+
+    <sql id="selectVo">
+        select t.id, t.instance_id, t.parent_execution_id, t.owner_task_id, t.node_code,
+               t.execution_type, t.status, t.active_count, t.version,
+               t.create_time, t.update_time, t.del_flag, t.tenant_id
+        from flow_execution t
+    </sql>
+
+    <sql id="scope_filter">
+        <if test="entity.delFlag != null and entity.delFlag != ''">and del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null and entity.tenantId != ''">and tenant_id = #{entity.tenantId}</if>
+    </sql>
+
+    <select id="selectByInstanceId" resultMap="FlowExecutionScopeResult">
+        <include refid="selectVo"/>
+        where t.instance_id = #{instanceId}
+        <include refid="scope_filter"/>
+        order by t.create_time asc, t.id asc
+    </select>
+
+    <select id="selectByParentExecutionId" resultMap="FlowExecutionScopeResult">
+        <include refid="selectVo"/>
+        where t.parent_execution_id = #{parentExecutionId}
+        <include refid="scope_filter"/>
+        order by t.create_time asc, t.id asc
+    </select>
+
+    <select id="selectByOwnerTaskId" resultMap="FlowExecutionScopeResult">
+        <include refid="selectVo"/>
+        where t.owner_task_id = #{ownerTaskId}
+        <include refid="scope_filter"/>
+    </select>
+
+    <update id="adjustActiveCount">
+        update flow_execution
+        set active_count = active_count + #{delta},
+            version = version + 1,
+            update_time = #{now}
+        where id = #{id}
+          and status = 'ACTIVE'
+          and version = #{expectedVersion}
+          and active_count + #{delta} &gt;= 0
+        <if test="entity.delFlag != null and entity.delFlag != ''">and del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null and entity.tenantId != ''">and tenant_id = #{entity.tenantId}</if>
+    </update>
+
+    <update id="transitionStatus">
+        update flow_execution
+        set status = #{toStatus},
+            version = version + 1,
+            update_time = #{now}
+        where id = #{id}
+          and status = #{fromStatus}
+          and version = #{expectedVersion}
+        <if test="entity.delFlag != null and entity.delFlag != ''">and del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null and entity.tenantId != ''">and tenant_id = #{entity.tenantId}</if>
+    </update>
+
+    <update id="transitionTerminal">
+        update flow_execution
+        set status = #{toStatus},
+            active_count = 0,
+            version = version + 1,
+            update_time = #{now}
+        where id = #{id}
+          and status = #{fromStatus}
+          and version = #{expectedVersion}
+        <if test="entity.delFlag != null and entity.delFlag != ''">and del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null and entity.tenantId != ''">and tenant_id = #{entity.tenantId}</if>
+    </update>
+
+    <update id="exitReconfiguring">
+        update flow_execution
+        set status = 'ACTIVE',
+            active_count = #{newActiveCount},
+            version = version + 1,
+            update_time = #{now}
+        where id = #{id}
+          and status = 'RECONFIGURING'
+          and version = #{expectedVersion}
+        <if test="entity.delFlag != null and entity.delFlag != ''">and del_flag = #{entity.delFlag}</if>
+        <if test="entity.tenantId != null and entity.tenantId != ''">and tenant_id = #{entity.tenantId}</if>
+    </update>
+
+    <delete id="deleteByInstanceIds">
+        delete from flow_execution where instance_id in
+        <foreach item="instanceId" collection="instanceIds" open="(" separator="," close=")">
+            #{instanceId}
+        </foreach>
+        <include refid="scope_filter"/>
+    </delete>
+
+    <update id="updateByInstanceIdsLogic">
+        update flow_execution
+        set del_flag = #{logicDeleteValue}
+        where instance_id in
+        <foreach item="instanceId" collection="instanceIds" open="(" separator="," close=")">
+            #{instanceId}
+        </foreach>
+        <include refid="scope_filter"/>
+        <if test="logicNotDeleteValue != null and logicNotDeleteValue != ''">and del_flag = #{logicNotDeleteValue}</if>
+    </update>
+
+    <select id="selectById" resultMap="FlowExecutionScopeResult">
+        <include refid="selectVo"/>
+        where t.id = #{id}
+        <include refid="scope_filter"/>
+    </select>
+
+    <select id="selectByIds" resultMap="FlowExecutionScopeResult">
+        <include refid="selectVo"/>
+        where t.id in
+        <foreach item="id" collection="ids" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        <include refid="scope_filter"/>
+    </select>
+
+    <sql id="select_parameter">
+        <where>
+            <if test="entity.id != null">and t.id = #{entity.id}</if>
+            <if test="entity.instanceId != null">and t.instance_id = #{entity.instanceId}</if>
+            <if test="entity.parentExecutionId != null">and t.parent_execution_id = #{entity.parentExecutionId}</if>
+            <if test="entity.ownerTaskId != null">and t.owner_task_id = #{entity.ownerTaskId}</if>
+            <if test="entity.nodeCode != null and entity.nodeCode != ''">and t.node_code = #{entity.nodeCode}</if>
+            <if test="entity.executionType != null and entity.executionType != ''">and t.execution_type = #{entity.executionType}</if>
+            <if test="entity.status != null and entity.status != ''">and t.status = #{entity.status}</if>
+            <include refid="scope_filter"/>
+        </where>
+    </sql>
+
+    <select id="selectCount" resultType="java.lang.Long">
+        select count(*) from flow_execution t
+        <include refid="select_parameter"/>
+    </select>
+
+    <select id="selectList" resultMap="FlowExecutionScopeResult">
+        <choose>
+            <when test="dataSourceType == 'oracle'.toString()">
+                <if test="page != null and page.pageNum != null and page.pageSize != null">
+                    SELECT * FROM ( SELECT TMP.*, ROWNUM ROW_ID FROM (
+                </if>
+                <include refid="selectVo"/>
+                <include refid="select_parameter"/>
+                <if test="order != null and order != ''">order by ${order}</if>
+                <if test="page != null and page.pageNum != null and page.pageSize != null">
+                    ) TMP WHERE ROWNUM &lt;= #{page.pageSize}) WHERE ROW_ID &gt; #{page.pageNum}
+                </if>
+            </when>
+            <when test="dataSourceType == 'sqlserver'.toString()">
+                <include refid="selectVo"/>
+                <include refid="select_parameter"/>
+                <if test="order != null and order != ''">order by ${order}</if>
+                <if test="page != null and page.pageNum != null and page.pageSize != null">
+                    <if test="order == null or order == ''">order by t.id</if>
+                    OFFSET #{page.pageNum} ROWS FETCH NEXT #{page.pageSize} ROWS ONLY
+                </if>
+            </when>
+            <otherwise>
+                <include refid="selectVo"/>
+                <include refid="select_parameter"/>
+                <if test="order != null and order != ''">order by ${order}</if>
+                <if test="page != null and page.pageNum != null and page.pageSize != null">
+                    LIMIT #{page.pageSize} offset #{page.pageNum}
+                </if>
+            </otherwise>
+        </choose>
+    </select>
+
+    <insert id="insert" parameterType="org.dromara.warm.flow.orm.entity.FlowExecutionScope">
+        insert into flow_execution
+        <trim prefix="(" suffix=")" suffixOverrides=",">
+            <if test="id != null">id,</if>
+            <if test="instanceId != null">instance_id,</if>
+            <if test="parentExecutionId != null">parent_execution_id,</if>
+            <if test="ownerTaskId != null">owner_task_id,</if>
+            <if test="nodeCode != null and nodeCode != ''">node_code,</if>
+            <if test="executionType != null and executionType != ''">execution_type,</if>
+            <if test="status != null and status != ''">status,</if>
+            <if test="activeCount != null">active_count,</if>
+            <if test="version != null">version,</if>
+            <if test="createTime != null">create_time,</if>
+            <if test="updateTime != null">update_time,</if>
+            <if test="delFlag != null and delFlag != ''">del_flag,</if>
+            <if test="tenantId != null and tenantId != ''">tenant_id,</if>
+        </trim>
+        <trim prefix="values (" suffix=")" suffixOverrides=",">
+            <if test="id != null">#{id},</if>
+            <if test="instanceId != null">#{instanceId},</if>
+            <if test="parentExecutionId != null">#{parentExecutionId},</if>
+            <if test="ownerTaskId != null">#{ownerTaskId},</if>
+            <if test="nodeCode != null and nodeCode != ''">#{nodeCode},</if>
+            <if test="executionType != null and executionType != ''">#{executionType},</if>
+            <if test="status != null and status != ''">#{status},</if>
+            <if test="activeCount != null">#{activeCount},</if>
+            <if test="version != null">#{version},</if>
+            <if test="createTime != null">#{createTime},</if>
+            <if test="updateTime != null">#{updateTime},</if>
+            <if test="delFlag != null and delFlag != ''">#{delFlag},</if>
+            <if test="tenantId != null and tenantId != ''">#{tenantId},</if>
+        </trim>
+    </insert>
+
+    <update id="updateById" parameterType="org.dromara.warm.flow.orm.entity.FlowExecutionScope">
+        update flow_execution
+        <trim prefix="SET" suffixOverrides=",">
+            <if test="parentExecutionId != null">parent_execution_id = #{parentExecutionId},</if>
+            <if test="ownerTaskId != null">owner_task_id = #{ownerTaskId},</if>
+            <if test="nodeCode != null and nodeCode != ''">node_code = #{nodeCode},</if>
+            <if test="status != null and status != ''">status = #{status},</if>
+            <if test="activeCount != null">active_count = #{activeCount},</if>
+            <if test="version != null">version = #{version},</if>
+            <if test="updateTime != null">update_time = #{updateTime},</if>
+        </trim>
+        where id = #{id}
+        <if test="delFlag != null and delFlag != ''">and del_flag = #{delFlag}</if>
+        <if test="tenantId != null and tenantId != ''">and tenant_id = #{tenantId}</if>
+    </update>
+
+    <delete id="delete" parameterType="org.dromara.warm.flow.orm.entity.FlowExecutionScope">
+        delete from flow_execution where id = #{id}
+        <if test="tenantId != null and tenantId != ''">and tenant_id = #{tenantId}</if>
+    </delete>
+
+    <update id="updateLogic">
+        update flow_execution set del_flag = #{logicDeleteValue}
+        where id = #{entity.id}
+        <include refid="scope_filter"/>
+        <if test="logicNotDeleteValue != null and logicNotDeleteValue != ''">and del_flag = #{logicNotDeleteValue}</if>
+    </update>
+
+    <delete id="deleteById">
+        delete from flow_execution where id = #{id}
+        <include refid="scope_filter"/>
+    </delete>
+
+    <update id="updateByIdLogic">
+        update flow_execution set del_flag = #{logicDeleteValue}
+        where id = #{id}
+        <include refid="scope_filter"/>
+        <if test="logicNotDeleteValue != null and logicNotDeleteValue != ''">and del_flag = #{logicNotDeleteValue}</if>
+    </update>
+
+    <delete id="deleteByIds">
+        delete from flow_execution where id in
+        <foreach item="id" collection="ids" open="(" separator="," close=")">#{id}</foreach>
+        <include refid="scope_filter"/>
+    </delete>
+
+    <update id="updateByIdsLogic">
+        update flow_execution set del_flag = #{logicDeleteValue}
+        where id in
+        <foreach item="id" collection="ids" open="(" separator="," close=")">#{id}</foreach>
+        <include refid="scope_filter"/>
+        <if test="logicNotDeleteValue != null and logicNotDeleteValue != ''">and del_flag = #{logicNotDeleteValue}</if>
+    </update>
+
+    <insert id="saveBatch">
+        insert into flow_execution(id, instance_id, parent_execution_id, owner_task_id, node_code,
+            execution_type, status, active_count, version, create_time, update_time, del_flag, tenant_id)
+        values
+        <foreach collection="list" item="item" separator=",">
+            (#{item.id}, #{item.instanceId}, #{item.parentExecutionId}, #{item.ownerTaskId}, #{item.nodeCode},
+             #{item.executionType}, #{item.status}, #{item.activeCount}, #{item.version}, #{item.createTime},
+             #{item.updateTime}, #{item.delFlag}, #{item.tenantId})
+        </foreach>
+    </insert>
+</mapper>

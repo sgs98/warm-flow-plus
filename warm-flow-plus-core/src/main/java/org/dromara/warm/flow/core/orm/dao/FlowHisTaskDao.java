@@ -70,4 +70,20 @@ public interface FlowHisTaskDao<T extends HisTask> extends WarmDao<T> {
      * @return 历史任务列表
      */
     List<T> listByTaskIdAndCooperateTypes(Long taskId, String[] cooperateTypes);
+
+    /**
+     * 按流程实例、执行作用域与节点编码集合查询历史任务（作用域严格隔离）。
+     * <p>
+     * {@code executionId == null} 时严格匹配 {@code execution_id IS NULL}；
+     * {@code executionId != null} 时严格匹配 {@code execution_id = executionId}。
+     * {@code nodeCodes} 为空集合或 {@code null} 时查询该实例该作用域下的全部历史任务。
+     *
+     * @param instanceId  流程实例 ID
+     * @param executionId 执行作用域 ID（可为 {@code null}）
+     * @param nodeCodes   节点编码集合（可为 {@code null} 表示不限节点）
+     * @return 匹配的历史任务列表
+     */
+    default List<T> selectByScope(Long instanceId, Long executionId, List<String> nodeCodes) {
+        throw new UnsupportedOperationException("当前 FlowHisTaskDao 未实现按执行作用域查询历史任务");
+    }
 }
